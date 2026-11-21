@@ -10,6 +10,8 @@
     <title>AF Selector · 研究工作台</title>
     <style>
       /* WORKBENCH_CSS */
+      /* RESEARCH_CSS */
+      /* STUDIO_CSS */
     </style>
   </head>
   <body>
@@ -19,12 +21,13 @@
         ><strong>AF Selector</strong>
       </div>
       <nav aria-label="工作区">
-        <button id="deskTab" aria-current="page">
-          <i aria-hidden="true">▥</i>研究工作台</button
-        ><button id="archiveTab"><i aria-hidden="true">▤</i>运行档案</button
-        ><button id="settingsTab">
-          <i aria-hidden="true">⚙</i>行情与调度
-        </button>
+        <button id="deskTab" aria-current="page"><i aria-hidden="true">▥</i>研究工作台</button>
+        <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
+        <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
+        <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
+        <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
+        <button id="archiveTab"><i aria-hidden="true">▤</i>任务与档案</button>
+        <button id="settingsTab"><i aria-hidden="true">⚙</i>行情与调度</button>
       </nav>
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
@@ -37,7 +40,7 @@
         <div class="crumb">
           研究中心 <span>/</span> <b id="location">研究工作台</b>
         </div>
-        <time id="clock"></time>
+        <div class="actions"><select id="projectChoice" aria-label="当前研究项目"></select><time id="clock"></time></div>
       </header>
       <section id="desk">
         <div class="heading">
@@ -46,7 +49,7 @@
             <p id="context"></p>
           </div>
           <div class="actions">
-            <button id="mode">浏览示例</button
+            <button id="mode">导入我的日线</button
             ><button id="run" class="primary">运行筛选</button>
           </div>
         </div>
@@ -64,11 +67,13 @@
             <label>目标交易日</label><strong class="date" id="day">—</strong>
           </div>
           <div>
-            <label>定时筛选 · 上海</label
+            <label id="lastMetricLabel">有效覆盖</label
             ><strong class="date" id="schedule">—</strong>
           </div>
         </section>
-        <div class="analysis">
+        <div id="offlineToolbar" class="desk-tools"><label>交易日 <select id="replayDay"></select></label>
+          <button id="askFocus">询问这只股票</button><button id="viewRaw">查看原始日线</button><button id="toStrategy">修改策略参数</button>
+        </div><div class="analysis">
           <article class="plotpanel">
             <div class="panelhead">
               <div>
@@ -91,7 +96,7 @@
               <output id="crosshair" hidden></output>
             </div>
             <div class="legend">
-              <span>收盘价</span><span>前 20 日最高价</span><span>成交量</span>
+              <span>收盘价</span><span id="legendHigh">前 20 日最高价</span><span>成交量</span><label id="candleLabel" hidden><input type="checkbox" id="candleToggle">蜡烛图</label>
             </div>
           </article>
           <article class="rules">
@@ -114,12 +119,12 @@
                 <option value="all">全部状态</option>
                 <option value="yes">仅看入选</option>
                 <option value="no">未入选</option>
-                <option value="halt">停牌</option></select
+                <option value="halt">停牌</option><option value="missing">历史不足 / 缺口</option></select
               ><input
                 id="search"
                 type="search"
-                aria-label="搜索股票代码"
-                placeholder="搜索代码"
+                aria-label="搜索股票代码或名称"
+                placeholder="搜索代码或名称"
               />
             </div>
           </div>
@@ -127,30 +132,33 @@
             <table>
               <thead>
                 <tr>
-                  <th>证券代码</th>
-                  <th>收盘价</th>
-                  <th>前 20 日高点</th>
-                  <th>量比¹</th>
-                  <th>筛选结果</th>
+                  <th><button id="sortSymbol">证券代码</button></th>
+                  <th><button id="sortClose">收盘价</button></th>
+                  <th id="tableHigh">前 20 日高点</th>
+                  <th><button id="sortRatio">量比¹</button></th>
+                  <th>筛选结果</th><th>信号变化</th>
                 </tr>
               </thead>
               <tbody id="stocks"></tbody>
             </table>
           </div>
-          <small class="note">¹ 当日成交量 ÷ 前 5 个交易日平均成交量。</small>
+          <small id="volumeNote" class="note">¹ 当日成交量 ÷ 前 5 个交易日平均成交量。</small>
+          <div id="changeScope" aria-live="polite"></div>
         </article>
       </section>
+      <!-- RESEARCH -->
+      <!-- STUDIO -->
       <section id="archive" hidden>
         <div class="heading">
           <div>
-            <h1>运行档案</h1>
+            <h1>任务与档案</h1>
             <p>按交易日查看已保存的股票池和筛选依据。</p>
           </div>
         </div>
-        <div id="archives"></div>
+        <div id="jobConsole"></div><details id="onlineArchives"><summary>在线筛选记录</summary><div id="archives"></div></details>
       </section>
       <section id="settings" hidden class="form">
-        <h1>行情与调度</h1>
+        <h1>行情与调度</h1><p id="onlineMode" class="muted">离线研究使用本机数据集。此处管理在线筛选和系统后台任务。</p>
         <form id="form">
           <fieldset>
             <h2>行情源</h2>
@@ -221,6 +229,8 @@
     </main>
     <script>
       // WORKBENCH_JS
+      // RESEARCH_JS
+      // STUDIO_JS
     </script>
   </body>
 </html>

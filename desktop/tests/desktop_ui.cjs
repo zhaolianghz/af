@@ -12,7 +12,7 @@ function native(binary, profile, flag, body) {
   const args = ["-p", "(version 1)(allow default)(deny network*)", binary, flag];
   return new Promise((resolve, reject) => {
     const child = execFile("/usr/bin/sandbox-exec", args, {
-      env: { ...process.env, AF_DESKTOP_HOME: profile },
+      env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_CTYPE: "UTF-8", AF_DESKTOP_HOME: profile },
       maxBuffer: 20 * 1024 * 1024, timeout: 120000,
     }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr.trim() || error.message));

@@ -1,0 +1,204 @@
+<section id="library" hidden class="lab-page">
+  <div class="heading">
+    <div>
+      <h1>数据与股票池</h1>
+      <p id="libraryCaption"></p>
+    </div>
+    <button id="newProject">新建研究项目</button>
+  </div>
+  <div class="libraryGrid">
+    <article>
+      <div class="panelhead">
+        <h2>数据版本</h2>
+        <button id="resetSample">重置示例为新版本</button>
+      </div>
+      <label class="field"
+        >项目数据集<select id="datasetChoice"></select
+      ></label>
+      <div id="datasetMeta" class="facts"></div>
+      <details>
+        <summary>原始证券日</summary>
+        <div class="formline">
+          <label>证券<select id="rawSymbol"></select></label
+          ><label>截至日<input type="date" id="rawDate" /></label
+          ><button id="rawLoad">查看</button>
+        </div>
+        <div id="rawData" class="scrollbox"></div>
+      </details>
+    </article>
+    <article>
+      <div class="panelhead">
+        <h2>命名股票池</h2>
+        <button id="poolCopy">复制股票池</button>
+      </div>
+      <label class="field">项目股票池<select id="poolChoice"></select></label>
+      <label class="field"
+        >股票池名称<input id="poolName" maxlength="80"
+      /></label>
+      <label class="field"
+        >证券代码<textarea
+          id="poolMembers"
+          rows="3"
+          placeholder="000001.SZ, 600519.SH"
+        ></textarea>
+      </label>
+      <div class="formline">
+        <button id="poolNew">另存为新股票池</button
+        ><button id="poolSave" class="primary">保存成员版本</button>
+      </div>
+    </article>
+  </div>
+  <article class="importPanel">
+    <div class="panelhead">
+      <h2>导入本地日线</h2>
+      <div class="actions">
+        <button id="sampleCsv">保存 CSV 样例</button
+        ><button id="pickCsv">选择 CSV 文件…</button>
+      </div>
+    </div>
+    <div class="formline">
+      <label
+        >数据集名称<input
+          id="importName"
+          maxlength="80"
+          placeholder="例如：十一月研究样本" /></label
+      ><label>版本归属<select id="importBase"></select></label>
+    </div>
+    <label class="field"
+      >UTF-8 CSV
+      <textarea
+        id="csvText"
+        rows="4"
+        spellcheck="false"
+        placeholder="symbol,date,high,close,volume"
+      ></textarea>
+    </label>
+    <div class="actions">
+      <button id="inspectCsv">识别字段</button><small id="fileMeta"></small>
+    </div>
+    <div id="importFields" hidden>
+      <h3>字段映射</h3>
+      <div id="csvMap"></div>
+      <div class="formline">
+        <label
+          >价格单位<select id="priceUnit">
+            <option value="yuan">元</option>
+            <option value="fen">分</option>
+          </select></label
+        >
+        <label
+          >成交量单位<select id="volumeUnit">
+            <option value="shares">股</option>
+            <option value="lots">手（100 股）</option>
+          </select></label
+        >
+        <label
+          >复权口径<select id="importAdjust">
+            <option value="none">不复权</option>
+            <option value="forward">前复权</option>
+            <option value="backward">后复权</option>
+          </select></label
+        >
+        <label
+          >日历<select id="importCalendar">
+            <option value="">请选择日历口径</option>
+            <option value="sample">确认使用文件日期并集</option>
+            <option value="explicit">使用指定交易日历</option>
+          </select></label
+        >
+      </div>
+      <label id="calendarBox" class="field" hidden
+        >交易日序列<textarea
+          id="calendarDays"
+          placeholder="YYYY-MM-DD，每行或逗号分隔"
+        ></textarea>
+      </label>
+      <div class="actions">
+        <button id="previewCsv">预览并校验</button
+        ><button id="confirmCsv" class="primary" disabled>确认导入</button>
+      </div>
+      <div id="importPreview"></div>
+    </div>
+  </article>
+</section>
+<section id="strategy" hidden class="lab-page">
+  <div class="heading">
+    <div>
+      <h1>策略研究</h1>
+      <p>在同一份数据和股票池上回放、调整参数、比较逐日信号。</p>
+    </div>
+    <button id="strategyDesk">打开研究工作台</button>
+  </div>
+  <article>
+    <div class="panelhead">
+      <h2>放量突破</h2>
+      <span class="tag" id="strategyStatus"></span>
+    </div>
+    <div class="formline">
+      <label>策略版本<select id="strategyChoice"></select></label
+      ><label>名称<input id="strategyName" maxlength="80" /></label>
+    </div>
+    <div class="formline">
+      <label
+        >价格窗口 N（交易日）<input
+          type="number"
+          id="paramN"
+          min="1"
+          max="120"
+          step="1" /></label
+      ><label
+        >均量窗口 M（交易日）<input
+          type="number"
+          id="paramM"
+          min="1"
+          max="120"
+          step="1" /></label
+      ><label
+        >放量倍数 K<input
+          type="number"
+          id="paramK"
+          min="0.1"
+          max="20"
+          step="any"
+      /></label>
+    </div>
+    <div class="formline">
+      <button id="strategySave">保存草稿</button
+      ><button id="strategyPublish">发布已试跑版本</button>
+    </div>
+  </article>
+  <article>
+    <div class="panelhead">
+      <h2>回放与版本比较</h2>
+      <small id="runInputs"></small>
+    </div>
+    <div class="formline">
+      <label>起始交易日<input type="date" id="rangeStart" /></label
+      ><label>结束交易日<input type="date" id="rangeEnd" /></label>
+      <label
+        >覆盖策略<select id="coverage">
+          <option value="partial">仅计算完整样本</option>
+          <option value="strict">严格覆盖</option>
+        </select></label
+      ><label>比较基准 A<select id="baseStrategy"></select></label>
+    </div>
+    <div class="actions">
+      <button id="runTrial" class="primary">试跑当前参数</button
+      ><button id="runCompare">与基准版本比较</button>
+    </div>
+  </article>
+  <article id="differences" hidden>
+    <div class="panelhead">
+      <h2>信号差异</h2>
+      <select id="differenceDay" aria-label="差异日期"></select>
+    </div>
+    <div id="differenceData"></div>
+  </article>
+</section>
+<dialog id="labDialog">
+  <div class="panelhead">
+    <h2 id="dialogTitle"></h2>
+    <button id="dialogClose" aria-label="关闭">关闭</button>
+  </div>
+  <div id="dialogBody"></div>
+</dialog>

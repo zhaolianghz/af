@@ -35,6 +35,11 @@ function fixture() {
   };
 }
 
+// Primitive assertions also work when a locally installed WebKit uses a different driver.
+async function readText(locator) {
+  return (await locator.textContent() || "").replace(/\s+/g, " ").trim();
+}
+
 async function exercise(page, lab) {
   const { days, valid, invalid, sourceLine } = fixture();
   const loc = (id) => page.locator("#" + id);
@@ -49,21 +54,21 @@ async function exercise(page, lab) {
   };
   const readRaw = async (container, symbol, day) => {
     const row = container.locator("tbody tr").filter({ has: page.getByRole("cell", { name: day, exact: true }) });
-    await expect(row).toHaveCount(1);
+    await expect.poll(() => row.count()).toBe(1);
     await row.locator("summary").click();
-    await expect(row.locator("summary")).toHaveText("第 " + sourceLine.get(symbol + day) + " 行");
+    await expect.poll(() => readText(row.locator("summary"))).toBe("第 " + sourceLine.get(symbol + day) + " 行");
     const rawClose = row.getByText("收盘价（分）", { exact: true }).locator("+ dd");
-    await expect(rawClose).toHaveText("1150");
-    await expect(row.getByText("成交量（手）", { exact: true }).locator("+ dd")).toHaveText("2");
-    await expect(row.locator("td").nth(5)).toHaveText("11.5");
-    await expect(row.locator("td").nth(6)).toHaveText("200");
+    await expect.poll(() => readText(rawClose)).toBe("1150");
+    await expect.poll(() => readText(row.getByText("成交量（手）", { exact: true }).locator("+ dd"))).toBe("2");
+    await expect.poll(() => readText(row.locator("td").nth(5))).toBe("11.5");
+    await expect.poll(() => readText(row.locator("td").nth(6))).toBe("200");
   };
   const inspect = async (csv) => {
     await loc("csvText").fill(csv);
     await press("inspectCsv");
-    await expect(loc("importFields")).toBeVisible();
-    await expect(loc("importPreview")).toContainText("文件前 20 行");
-    await expect(loc("importPreview").locator("tbody tr")).toHaveCount(20);
+    await loc("importFields").waitFor({ state: "visible" });
+    await expect.poll(() => readText(loc("importPreview"))).toContain("文件前 20 行");
+    await expect.poll(() => loc("importPreview").locator("tbody tr").count()).toBe(20);
     await loc("importName").fill("覆盖与池版本验收");
     await loc("importCalendar").selectOption("explicit");
     await loc("calendarDays").fill(days.join("\n"));
@@ -74,37 +79,37 @@ async function exercise(page, lab) {
     await loc("volumeUnit").selectOption("lots");
   };
 
-  await expect(loc("verdict")).toHaveText("入选");
-  await expect(loc("stocks").getByRole("row")).toHaveCount(3);
+  await expect.poll(() => readText(loc("verdict"))).toBe("入选");
+  await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(3);
   const initial = await lab("data.state");
   await press("libraryTab");
   await inspect(invalid);
   await press("previewCsv");
-  await expect(loc("importPreview")).toContainText("缺少必需列的映射");
-  await expect(loc("importPreview")).toContainText("单位与表头");
-  await expect(loc("confirmCsv")).toBeDisabled();
+  await expect.poll(() => readText(loc("importPreview"))).toContain("缺少必需列的映射");
+  await expect.poll(() => readText(loc("importPreview"))).toContain("单位与表头");
+  await expect.poll(() => loc("confirmCsv").isEnabled()).toBe(false);
   await mapUnits();
   await press("previewCsv");
-  await expect(loc("importPreview")).toContainText("2026-02-30");
-  await expect(loc("importPreview")).toContainText("冲突");
-  await expect(loc("importPreview")).toContainText("收盘价高于最高价");
-  await expect(loc("importPreview")).toContainText("成交量不能为负");
+  await expect.poll(() => readText(loc("importPreview"))).toContain("2026-02-30");
+  await expect.poll(() => readText(loc("importPreview"))).toContain("冲突");
+  await expect.poll(() => readText(loc("importPreview"))).toContain("收盘价高于最高价");
+  await expect.poll(() => readText(loc("importPreview"))).toContain("成交量不能为负");
   const conflict = loc("importPreview").getByRole("row").filter({ hasText: "冲突" });
-  await expect(conflict.locator("td").first()).toHaveText("90");
-  await expect(conflict).toContainText("第 " + sourceLine.get(miss + previous) + " 行");
-  await expect(conflict).toContainText("收盘价（分）");
-  await expect(loc("confirmCsv")).toBeDisabled();
+  await expect.poll(() => readText(conflict.locator("td").first())).toBe("90");
+  await expect.poll(() => readText(conflict)).toContain("第 " + sourceLine.get(miss + previous) + " 行");
+  await expect.poll(() => readText(conflict)).toContain("收盘价（分）");
+  await expect.poll(() => loc("confirmCsv").isEnabled()).toBe(false);
   assert.deepEqual((await lab("data.state")).datasets, initial.datasets);
 
   await inspect(valid);
   await mapUnits();
   await press("previewCsv");
-  await expect(loc("importPreview")).toContainText("唯一 87 · 完全重复 1 · 错误 0");
-  await expect(loc("confirmCsv")).toBeEnabled();
+  await expect.poll(() => readText(loc("importPreview"))).toContain("唯一 87 · 完全重复 1 · 错误 0");
+  await expect.poll(() => loc("confirmCsv").isEnabled()).toBe(true);
   await press("confirmCsv");
-  await expect(loc("importPreview")).toContainText("已导入");
-  await expect(loc("datasetMeta")).toContainText("指定日历");
-  await expect(loc("datasetMeta")).toContainText("粘贴.csv");
+  await expect.poll(() => readText(loc("importPreview"))).toContain("已导入");
+  await expect.poll(() => readText(loc("datasetMeta"))).toContain("指定日历");
+  await expect.poll(() => readText(loc("datasetMeta"))).toContain("粘贴.csv");
   const imported = await lab("data.state");
   const dataset = imported.datasets.find((d) => d.id === imported.active.dataset);
   assert.equal(dataset.coverage.gap, 1);
@@ -117,63 +122,63 @@ async function exercise(page, lab) {
   await readRaw(loc("rawData"), removed, previous);
 
   await selectDate(previous, "partial");
-  await expect(loc("desk")).toBeVisible();
-  await expect(loc("day")).toHaveText(previous);
-  await expect(loc("winners")).toHaveText("4");
+  await loc("desk").waitFor({ state: "visible" });
+  await expect.poll(() => readText(loc("day"))).toBe(previous);
+  await expect.poll(() => readText(loc("winners"))).toBe("4");
   const original = (await lab("engine.list", { source: "import", date: previous })).runs[0];
   assert.equal(original.status, "success");
   await press("libraryTab");
   await loc("poolMembers").fill([miss, halt, gap].join(", "));
   await press("poolSave");
-  await expect(loc("poolChoice").locator("option:checked")).toContainText("v2");
+  await expect.poll(() => readText(loc("poolChoice").locator("option:checked"))).toContain("v2");
   const revised = (await lab("data.state")).active.pool;
   assert.notEqual(revised, original.context.pool);
 
   await selectDate(target, "strict");
-  await expect(loc("dialogBody")).toContainText("等待行情");
-  await expect(loc("dialogBody")).toContainText(gap + " " + target);
+  await expect.poll(() => readText(loc("dialogBody"))).toContain("等待行情");
+  await expect.poll(() => readText(loc("dialogBody"))).toContain(gap + " " + target);
   const waiting = (await lab("engine.list", { status: "waiting" })).runs[0];
   assert.equal(waiting.context.pool, revised);
   await press("dialogClose");
   await selectDate(target, "partial");
-  await expect(loc("desk")).toBeVisible();
-  await expect(loc("day")).toHaveText(target);
-  await expect(loc("poolScope")).toContainText("有效 1 / 3 · 停牌 1 · 历史不足 0 · 缺口 1");
-  await expect(loc("winners")).toHaveText("0");
-  await expect(stock(miss).locator("td").last()).toHaveText("退出");
-  await expect(stock(halt).locator("td").last()).toHaveText("当日停牌");
-  await expect(stock(gap).locator("td").last()).toContainText("缺口");
+  await loc("desk").waitFor({ state: "visible" });
+  await expect.poll(() => readText(loc("day"))).toBe(target);
+  await expect.poll(() => readText(loc("poolScope"))).toContain("有效 1 / 3 · 停牌 1 · 历史不足 0 · 缺口 1");
+  await expect.poll(() => readText(loc("winners"))).toBe("0");
+  await expect.poll(() => readText(stock(miss).locator("td").last())).toBe("退出");
+  await expect.poll(() => readText(stock(halt).locator("td").last())).toBe("当日停牌");
+  await expect.poll(() => readText(stock(gap).locator("td").last())).toContain("缺口");
   await stock(miss).getByRole("button").click();
-  await expect(loc("verdict")).toHaveText("未入选");
-  await expect(loc("conditions")).toContainText("收盘 11.8 元");
+  await expect.poll(() => readText(loc("verdict"))).toBe("未入选");
+  await expect.poll(() => readText(loc("conditions"))).toContain("收盘 11.8 元");
   await stock(halt).getByRole("button").click();
-  await expect(loc("conditions")).toContainText("目标交易日已确认停牌");
+  await expect.poll(() => readText(loc("conditions"))).toContain("目标交易日已确认停牌");
   await loc("filter").selectOption("missing");
-  await expect(loc("stocks").getByRole("row")).toHaveCount(1);
-  await expect(stock(gap)).toBeVisible();
-  await expect(stock(removed)).toHaveCount(0);
+  await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(1);
+  await stock(gap).waitFor({ state: "visible" });
+  await expect.poll(() => stock(removed).count()).toBe(0);
   const today = (await lab("engine.list", { date: target, source: "import", status: "partial" })).runs[0];
 
-  await expect(loc("changeScope")).toContainText("股票池版本不同");
+  await expect.poll(() => readText(loc("changeScope"))).toContain("股票池版本不同");
   await loc("changeScope").getByRole("button", { name: removed + " · 移出股票池" }).click();
-  await expect(loc("day")).toHaveText(previous);
-  await expect(loc("chartName")).toContainText(removed);
-  await expect(loc("status")).toContainText("任务 #" + original.id);
-  await expect(loc("stocks").getByRole("row")).toHaveCount(4);
-  await expect(loc("winners")).toHaveText("4");
-  await expect(loc("conditions")).toContainText("收盘 11.5 元");
+  await expect.poll(() => readText(loc("day"))).toBe(previous);
+  await expect.poll(() => readText(loc("chartName"))).toContain(removed);
+  await expect.poll(() => readText(loc("status"))).toContain("任务 #" + original.id);
+  await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(4);
+  await expect.poll(() => readText(loc("winners"))).toBe("4");
+  await expect.poll(() => readText(loc("conditions"))).toContain("收盘 11.5 元");
   await press("viewRaw");
   await readRaw(loc("dialogBody"), removed, previous);
-  await expect(loc("dialogBody").getByRole("cell", { name: target, exact: true })).toHaveCount(0);
+  await expect.poll(() => loc("dialogBody").getByRole("cell", { name: target, exact: true }).count()).toBe(0);
   await press("dialogClose");
   assert.equal((await lab("data.state")).active.pool, revised);
   const snapshot = await lab("engine.artifact", { id: original.id, node: "replay" });
   assert.deepEqual(snapshot.symbols, symbols);
   await page.reload();
-  await expect(loc("status")).toContainText("任务 #" + original.id);
-  await expect(loc("chartDate")).toHaveText(previous);
-  await expect(loc("chartName")).toContainText(removed);
-  await expect(loc("stocks").getByRole("row")).toHaveCount(4);
+  await expect.poll(() => readText(loc("status"))).toContain("任务 #" + original.id);
+  await expect.poll(() => readText(loc("chartDate"))).toBe(previous);
+  await expect.poll(() => readText(loc("chartName"))).toContain(removed);
+  await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(4);
   return {
     cases: ["A02", "A03", "A14"], dataset: dataset.id, source_digest: dataset.digest,
     old_pool: original.context.pool, new_pool: revised, prior_run: original.id, waiting_run: waiting.id,

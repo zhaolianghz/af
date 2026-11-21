@@ -1,4 +1,5 @@
 mod agent;
+mod lab;
 mod model;
 mod source;
 mod store;
@@ -26,14 +27,26 @@ struct Request {
     id: Option<i64>,
     config: Option<Config>,
     key: Option<String>,
+    body: Option<Value>,
 }
 
-fn dispatch(dir: &Path, req: Request) -> Result<Value> {
+fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
+    if req.action == "lab" {
+        let result = lab::call(dir, req.body.as_ref().context("缺少研究指令")?);
+        return Ok(match result {
+            Ok(payload) => json!({"action":"lab","id":req.id,"payload":payload}),
+            Err(err) => json!({"action":"lab","id":req.id,"error":format!("{err:#}")}),
+        });
+    }
     let mut store = Store::open(dir)?;
     if req.action == "review" {
         let id = req.id.context("缺少筛选记录")?;
         return Ok(json!({"action":"review","id":id,"snapshot":store.review(id)?}));
     }
+    anyhow::ensure!(
+        !offline || req.action == "state",
+        "本次窗口以离线模式启动。在线行情设置在常规启动时可用。"
+    );
     let notice = match req.action.as_str() {
         "state" => String::new(),
         "save" => {
@@ -80,10 +93,12 @@ fn dispatch(dir: &Path, req: Request) -> Result<Value> {
         }
         _ => bail!("未知操作"),
     };
-    Ok(json!({"view":store.view()?,"enabled":agent::enabled(),"notice":notice,"action":req.action}))
+    Ok(
+        json!({"view":store.view()?,"offline":offline,"enabled":agent::enabled(),"notice":notice,"action":req.action}),
+    )
 }
 
-fn gui() -> Result<()> {
+fn gui(offline: bool) -> Result<()> {
     let dir = store::home()?;
     let event_loop = EventLoopBuilder::<Value>::with_user_event().build();
     let window = WindowBuilder::new()
@@ -96,7 +111,7 @@ fn gui() -> Result<()> {
     std::thread::spawn(move || {
         for req in receiver {
             let action = req.action.clone();
-            let reply = dispatch(&dir, req).unwrap_or_else(|error| {
+            let reply = dispatch(&dir, req, offline).unwrap_or_else(|error| {
                 json!({
                     "action": action,
                     "error": format!("{error:#}"),
@@ -113,6 +128,12 @@ fn gui() -> Result<()> {
     let web = WebViewBuilder::new()
         .with_html(
             include_str!("index.html")
+                .replace("<!-- RESEARCH -->", include_str!("research.html"))
+                .replace("<!-- STUDIO -->", include_str!("studio.html"))
+                .replace("/* RESEARCH_CSS */", include_str!("research.css"))
+                .replace("/* STUDIO_CSS */", include_str!("studio.css"))
+                .replace("// RESEARCH_JS", include_str!("research.js"))
+                .replace("// STUDIO_JS", include_str!("studio.js"))
                 .replace("/* WORKBENCH_CSS */", include_str!("workbench.css"))
                 .replace("// WORKBENCH_JS", include_str!("workbench.js")),
         )
@@ -125,17 +146,19 @@ fn gui() -> Result<()> {
         .build(&window)?;
     let auto_path = store::home()?;
     let wake = event_loop.create_proxy();
-    std::thread::spawn(move || {
-        loop {
-            if let Ok(mut s) = Store::open(&auto_path) {
-                let _ = s.tick(Utc::now());
+    if !offline {
+        std::thread::spawn(move || {
+            loop {
+                if let Ok(mut s) = Store::open(&auto_path) {
+                    let _ = s.tick(Utc::now());
+                }
+                if wake.send_event(json!({"refresh":true})).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(300));
             }
-            if wake.send_event(json!({"refresh":true})).is_err() {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(300));
-        }
-    });
+        });
+    }
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -145,6 +168,7 @@ fn gui() -> Result<()> {
                     id: None,
                     config: None,
                     key: None,
+                    body: None,
                 });
             }
             Event::UserEvent(msg) => {
@@ -161,7 +185,14 @@ fn gui() -> Result<()> {
 
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
-        None => gui(),
+        None => gui(false),
+        Some("--offline") => gui(true),
+        Some("--lab") => {
+            let request: Value = serde_json::from_reader(std::io::stdin().lock())
+                .context("请在标准输入提供 JSON 研究指令")?;
+            println!("{}", lab::command(&store::home()?, &request)?);
+            Ok(())
+        }
         Some("--tick") => {
             println!("{}", Store::open(&store::home()?)?.tick(Utc::now())?);
             Ok(())
@@ -170,6 +201,6 @@ fn main() -> Result<()> {
             println!("{}", Store::open(&store::home()?)?.view()?);
             Ok(())
         }
-        _ => bail!("用法：af-desktop [--tick | --state]"),
+        _ => bail!("用法：af-desktop [--offline | --tick | --state | --lab]"),
     }
 }
