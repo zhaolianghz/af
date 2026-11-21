@@ -148,11 +148,81 @@ pub struct Pick {
     pub average_volume: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BreakoutRules {
+    pub n: usize,
+    pub m: usize,
+    pub k: f64,
+}
+
+impl Default for BreakoutRules {
+    fn default() -> Self {
+        Self {
+            n: LOOKBACK,
+            m: 5,
+            k: 2.0,
+        }
+    }
+}
+
+impl BreakoutRules {
+    pub fn validate(self) -> Result<Self> {
+        ensure!((1..=120).contains(&self.n), "前高窗口 N 应为 1–120 的整数");
+        ensure!((1..=120).contains(&self.m), "均量窗口 M 应为 1–120 的整数");
+        ensure!(
+            (0.1..=20.0).contains(&self.k),
+            "放量倍数 K 应在 0.1–20 之间"
+        );
+        Ok(self)
+    }
+
+    pub fn lookback(self) -> usize {
+        self.n.max(self.m)
+    }
+
+    /// Both windows end at the previous trading day. Callers supply complete bars
+    /// for at least lookback() days, with the target bar passed separately.
+    pub fn evaluate(self, symbol: &str, history: &[Bar], today: Bar) -> Pick {
+        let price_window = &history[history.len() - self.n..];
+        let volume_window = &history[history.len() - self.m..];
+        let sum: f64 = volume_window.iter().map(|bar| bar.volume).sum();
+        let average_volume = if sum.is_finite() {
+            sum / self.m as f64
+        } else {
+            // Finite individual volumes can overflow when added before division.
+            let largest = volume_window
+                .iter()
+                .map(|bar| bar.volume)
+                .fold(0.0, f64::max);
+            let fraction: f64 = volume_window.iter().map(|bar| bar.volume / largest).sum();
+            largest * (fraction / self.m as f64)
+        };
+        Pick {
+            symbol: symbol.to_owned(),
+            close: today.close,
+            previous_high: price_window.iter().map(|bar| bar.high).fold(0.0, f64::max),
+            volume: today.volume,
+            average_volume,
+        }
+    }
+}
+
 impl Pick {
     pub fn qualifies(&self) -> bool {
+        self.qualifies_at(BreakoutRules::default().k)
+    }
+
+    pub fn price_pass(&self) -> bool {
         self.close > self.previous_high
-            && self.average_volume > 0.0
-            && self.volume >= 2.0 * self.average_volume
+    }
+
+    pub fn volume_pass(&self, k: f64) -> bool {
+        self.average_volume > 0.0 && self.volume >= k * self.average_volume
+    }
+
+    pub fn qualifies_at(&self, k: f64) -> bool {
+        self.price_pass() && self.volume_pass(k)
     }
 }
 
@@ -174,23 +244,15 @@ pub fn assess(
                 series
                     .get(symbol)
                     .and_then(|rows| rows.get(date))
+                    .copied()
                     .with_context(|| format!("等待行情：{symbol} 缺少 {date} 日线"))
             })
             .collect::<Result<_>>()?;
-        let today = rows[LOOKBACK];
-        let previous_high = rows[..LOOKBACK].iter().map(|b| b.high).fold(0.0, f64::max);
-        let average_volume = rows[LOOKBACK - 5..LOOKBACK]
-            .iter()
-            .map(|b| b.volume)
-            .sum::<f64>()
-            / 5.0;
-        assessments.push(Pick {
-            symbol: symbol.clone(),
-            close: today.close,
-            previous_high,
-            volume: today.volume,
-            average_volume,
-        });
+        assessments.push(BreakoutRules::default().evaluate(
+            symbol,
+            &rows[..LOOKBACK],
+            rows[LOOKBACK],
+        ));
     }
     Ok(assessments)
 }
