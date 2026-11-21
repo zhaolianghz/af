@@ -1,0 +1,221 @@
+use crate::{
+    model::*,
+    source::{self, Source},
+};
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+use std::{
+    env,
+    fs::{self, File},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub fn home() -> Result<PathBuf> {
+    if let Some(p) = env::var_os("AF_DESKTOP_HOME") {
+        return Ok(p.into());
+    }
+    Ok(
+        PathBuf::from(env::var_os("HOME").context("无法定位用户目录")?)
+            .join("Library/Application Support/AF Selector"),
+    )
+}
+
+pub struct Store {
+    dir: PathBuf,
+    db: Connection,
+}
+impl Store {
+    pub fn open(dir: &Path) -> Result<Self> {
+        fs::create_dir_all(dir)?;
+        let db = Connection::open(dir.join("screening.sqlite"))?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch("PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS status(id INTEGER PRIMARY KEY CHECK(id=1), msg TEXT NOT NULL, updated TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS calendar(source TEXT PRIMARY KEY, asof TEXT NOT NULL, days TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS bars(source TEXT, symbol TEXT, day TEXT, high REAL, close REAL, volume REAL, PRIMARY KEY(source,symbol,day));
+            CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, day TEXT NOT NULL, report TEXT NOT NULL, UNIQUE(scope,day));")?;
+        Ok(Self {
+            dir: dir.into(),
+            db,
+        })
+    }
+    fn lock(&self) -> Result<File> {
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join("worker.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => bail!("筛选任务正在执行"),
+            Err(e) => Err(e.into()),
+        }
+    }
+    pub fn config(&self) -> Result<Option<Config>> {
+        let value: Option<String> = self
+            .db
+            .query_row("SELECT config FROM settings WHERE id=1", [], |r| r.get(0))
+            .optional()?;
+        value.map(|v| Ok(serde_json::from_str(&v)?)).transpose()
+    }
+    pub fn save(&self, mut cfg: Config, key: &str) -> Result<()> {
+        cfg.normalize()?;
+        let _lock = self.lock()?;
+        source::store_key(&cfg, key.trim())?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO settings VALUES(1,?1)",
+            [serde_json::to_string(&cfg)?],
+        )?;
+        self.status("设置已保存，等待筛选")?;
+        Ok(())
+    }
+    fn status(&self, msg: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO status VALUES(1,?1,?2)",
+            params![msg, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+    pub fn view(&self) -> Result<Value> {
+        let cfg = self.config()?;
+        let status: Option<(String, String)> = self
+            .db
+            .query_row("SELECT msg,updated FROM status WHERE id=1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let mut q = self
+            .db
+            .prepare("SELECT report FROM runs ORDER BY day DESC,id DESC LIMIT 90")?;
+        let mut runs = Vec::<Value>::new();
+        for row in q.query_map([], |r| r.get::<_, String>(0))? {
+            runs.push(serde_json::from_str(&row?)?);
+        }
+        Ok(
+            json!({"configured":cfg.is_some(),"config":cfg.unwrap_or_default(),"status":status,"runs":runs}),
+        )
+    }
+    pub fn tick(&mut self, now: DateTime<Utc>) -> Result<String> {
+        let _lock = self.lock()?;
+        let Some(cfg) = self.config()? else {
+            return Ok("请先设置行情源".into());
+        };
+        let result = self.run(&cfg, now);
+        match &result {
+            Ok(msg) => self.status(msg)?,
+            Err(e) => self.status(&format!("{e:#}"))?,
+        }
+        result
+    }
+    fn run(&mut self, cfg: &Config, now: DateTime<Utc>) -> Result<String> {
+        let local = now.with_timezone(&shanghai());
+        let today = local.date_naive();
+        // Recheck the calendar after the cutoff even if it was fetched before the open.
+        let calendar_slot = format!("{today}/{}", local.time() >= cfg.time);
+        let source_id = cfg.source_id();
+        let cached: Option<String> = self
+            .db
+            .query_row(
+                "SELECT days FROM calendar WHERE source=?1 AND asof=?2",
+                params![source_id, calendar_slot],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let calendar = match cached {
+            Some(s) => serde_json::from_str(&s)?,
+            None => {
+                let days = Source::new(cfg)?.calendar(today)?;
+                window(&days, now, cfg.time)?;
+                self.db.execute(
+                    "INSERT OR REPLACE INTO calendar VALUES(?1,?2,?3)",
+                    params![source_id, calendar_slot, serde_json::to_string(&days)?],
+                )?;
+                days
+            }
+        };
+        let days = window(&calendar, now, cfg.time)?;
+        let first = days[0];
+        let day = days[LOOKBACK];
+        let scope = cfg.scope();
+        if self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runs WHERE scope=?1 AND day=?2)",
+            params![scope, day.to_string()],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(format!("{day} 筛选已完成"));
+        }
+        let mut series = Series::new();
+        // A corporate action can rebase the entire adjusted window overnight.
+        if cfg.adjust == "none" {
+            let mut q = self.db.prepare(
+                "SELECT day,high,close,volume FROM bars
+                 WHERE source=?1 AND symbol=?2 AND day BETWEEN ?3 AND ?4",
+            )?;
+            for symbol in &cfg.symbols {
+                let rows = q.query_map(
+                    params![source_id, symbol, first.to_string(), day.to_string()],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            Bar {
+                                high: r.get(1)?,
+                                close: r.get(2)?,
+                                volume: r.get(3)?,
+                            },
+                        ))
+                    },
+                )?;
+                for row in rows {
+                    let (date, b) = row?;
+                    series
+                        .entry(symbol.clone())
+                        .or_default()
+                        .insert(date.parse()?, b);
+                }
+            }
+        }
+        let missing = days.iter().copied().find(|d| {
+            cfg.symbols
+                .iter()
+                .any(|s| series.get(s).is_none_or(|rows| !rows.contains_key(d)))
+        });
+        let incoming = if let Some(start) = missing {
+            Source::new(cfg)?.bars(start, day)?
+        } else {
+            Default::default()
+        };
+        for (symbol, rows) in &incoming.series {
+            series.entry(symbol.clone()).or_default().extend(rows);
+        }
+        let picks = screen(cfg, &days, &series, &incoming.suspended)?;
+        let report = json!({"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
+            "suspended":incoming.suspended,"strategy":STRATEGY,"picks":picks});
+        let tx = self.db.transaction()?;
+        {
+            let mut ins = tx.prepare("INSERT OR REPLACE INTO bars VALUES(?1,?2,?3,?4,?5,?6)")?;
+            for (sym, rows) in &incoming.series {
+                for (date, b) in rows {
+                    ins.execute(params![
+                        source_id,
+                        sym,
+                        date.to_string(),
+                        b.high,
+                        b.close,
+                        b.volume
+                    ])?;
+                }
+            }
+        }
+        tx.execute(
+            "INSERT INTO runs(scope,day,report) VALUES(?1,?2,?3)",
+            params![scope, day.to_string(), report.to_string()],
+        )?;
+        tx.commit()?;
+        Ok(format!("{day} 筛选完成，入选 {} 只", picks.len()))
+    }
+}
