@@ -23,6 +23,14 @@ pub fn home() -> Result<PathBuf> {
     )
 }
 
+struct WorkerLock(File);
+impl Drop for WorkerLock {
+    fn drop(&mut self) {
+        // Release immediately even when a concurrent fork briefly inherits the descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Store {
     dir: PathBuf,
     db: Connection,
@@ -37,13 +45,14 @@ impl Store {
             CREATE TABLE IF NOT EXISTS status(id INTEGER PRIMARY KEY CHECK(id=1), msg TEXT NOT NULL, updated TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar(source TEXT PRIMARY KEY, asof TEXT NOT NULL, days TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS bars(source TEXT, symbol TEXT, day TEXT, high REAL, close REAL, volume REAL, PRIMARY KEY(source,symbol,day));
+            CREATE TABLE IF NOT EXISTS reviews(run_id INTEGER PRIMARY KEY, snapshot TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, day TEXT NOT NULL, report TEXT NOT NULL, UNIQUE(scope,day));")?;
         Ok(Self {
             dir: dir.into(),
             db,
         })
     }
-    fn lock(&self) -> Result<File> {
+    fn lock(&self) -> Result<WorkerLock> {
         let file = File::options()
             .read(true)
             .write(true)
@@ -51,7 +60,7 @@ impl Store {
             .truncate(false)
             .open(self.dir.join("worker.lock"))?;
         match file.try_lock() {
-            Ok(()) => Ok(file),
+            Ok(()) => Ok(WorkerLock(file)),
             Err(std::fs::TryLockError::WouldBlock) => bail!("筛选任务正在执行"),
             Err(e) => Err(e.into()),
         }
@@ -91,14 +100,34 @@ impl Store {
             .optional()?;
         let mut q = self
             .db
-            .prepare("SELECT report FROM runs ORDER BY day DESC,id DESC LIMIT 90")?;
+            .prepare("SELECT id,report FROM runs ORDER BY day DESC,id DESC LIMIT 90")?;
         let mut runs = Vec::<Value>::new();
-        for row in q.query_map([], |r| r.get::<_, String>(0))? {
-            runs.push(serde_json::from_str(&row?)?);
+        for row in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, report) = row?;
+            let mut report: Value = serde_json::from_str(&report)?;
+            report["id"] = json!(id);
+            runs.push(report);
         }
         Ok(
             json!({"configured":cfg.is_some(),"config":cfg.unwrap_or_default(),"status":status,"runs":runs}),
         )
+    }
+    pub fn review(&self, id: i64) -> Result<Value> {
+        let snapshot: Option<String> = self
+            .db
+            .query_row("SELECT snapshot FROM reviews WHERE run_id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if let Some(snapshot) = snapshot {
+            return Ok(serde_json::from_str(&snapshot)?);
+        }
+        // Older reports kept the winning metrics but no immutable price window.
+        let report: String =
+            self.db
+                .query_row("SELECT report FROM runs WHERE id=?1", [id], |r| r.get(0))?;
+        let report: Value = serde_json::from_str(&report)?;
+        Ok(json!({"metrics":report["picks"],"days":[],"prices":{},"legacy":true}))
     }
     pub fn tick(&mut self, now: DateTime<Utc>) -> Result<String> {
         let _lock = self.lock()?;
@@ -192,7 +221,18 @@ impl Store {
         for (symbol, rows) in &incoming.series {
             series.entry(symbol.clone()).or_default().extend(rows);
         }
-        let picks = screen(cfg, &days, &series, &incoming.suspended)?;
+        let metrics = assess(cfg, &days, &series, &incoming.suspended)?;
+        let picks: Vec<_> = metrics.iter().filter(|m| m.qualifies()).collect();
+        let mut prices = std::collections::BTreeMap::new();
+        for stock in &metrics {
+            let bars = &series[&stock.symbol];
+            let points: Vec<_> = days
+                .iter()
+                .map(|date| [bars[date].close, bars[date].volume])
+                .collect();
+            prices.insert(&stock.symbol, points);
+        }
+        let snapshot = json!({"metrics":metrics,"prices":prices,"days":days});
         let report = json!({"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
             "suspended":incoming.suspended,"strategy":STRATEGY,"picks":picks});
         let tx = self.db.transaction()?;
@@ -214,6 +254,10 @@ impl Store {
         tx.execute(
             "INSERT INTO runs(scope,day,report) VALUES(?1,?2,?3)",
             params![scope, day.to_string(), report.to_string()],
+        )?;
+        tx.execute(
+            "INSERT INTO reviews(run_id,snapshot) VALUES(?1,?2)",
+            params![tx.last_insert_rowid(), snapshot.to_string()],
         )?;
         tx.commit()?;
         Ok(format!("{day} 筛选完成，入选 {} 只", picks.len()))

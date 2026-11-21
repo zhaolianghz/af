@@ -2,256 +2,152 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"
     />
-    <title>AF Selector</title>
+    <title>AF Selector · 研究工作台</title>
     <style>
-      :root {
-        font:
-          14px -apple-system,
-          BlinkMacSystemFont,
-          "PingFang SC",
-          sans-serif;
-        color: #172c28;
-        background: #f4f6f2;
-        color-scheme: light;
-        --line: #d6ded6;
-        --green: #136d50;
-      }
-      * {
-        box-sizing: border-box;
-      }
-      body {
-        margin: 0;
-      }
-      header,
-      main {
-        max-width: 1320px;
-        margin: auto;
-        padding: 22px 32px;
-      }
-      header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        border-bottom: 1px solid var(--line);
-      }
-      header strong {
-        font:
-          650 20px Georgia,
-          serif;
-        letter-spacing: -0.5px;
-      }
-      nav {
-        display: flex;
-        gap: 6px;
-      }
-      button,
-      input,
-      select,
-      textarea {
-        font: inherit;
-      }
-      button {
-        border: 1px solid var(--line);
-        border-radius: 7px;
-        padding: 8px 14px;
-        background: white;
-        color: inherit;
-        cursor: pointer;
-      }
-      button:hover {
-        border-color: #598778;
-      }
-      button:disabled {
-        opacity: 0.55;
-        cursor: wait;
-      }
-      nav button {
-        background: transparent;
-        border-color: transparent;
-      }
-      nav button[aria-selected="true"] {
-        background: #dfebe2;
-        color: #0d5a42;
-      }
-      .primary {
-        background: var(--green);
-        border-color: var(--green);
-        color: white;
-      }
-      h1 {
-        font-size: 32px;
-        letter-spacing: -1.5px;
-        margin: 0;
-      }
-      h2 {
-        font-size: 18px;
-        margin: 0 0 15px;
-      }
-      .title,
-      .actions {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-      }
-      .actions {
-        justify-content: flex-start;
-        flex-wrap: wrap;
-      }
-      small,
-      .muted {
-        color: #556a60;
-      }
-      small {
-        line-height: 1.6;
-      }
-      #status {
-        padding: 13px 16px;
-        background: #e5ede6;
-        border-left: 3px solid #468269;
-        border-radius: 3px;
-        margin: 18px 0;
-        color: #294e3e;
-      }
-      .layout {
-        display: grid;
-        grid-template-columns: 210px 1fr;
-        gap: 18px;
-      }
-      article,
-      aside,
-      fieldset {
-        background: #fff;
-        border: 1px solid var(--line);
-        border-radius: 12px;
-        padding: 20px;
-        min-width: 0;
-      }
-      aside {
-        align-self: start;
-        padding: 14px;
-      }
-      aside h2 {
-        font-size: 15px;
-        margin: 4px 6px 12px;
-      }
-      #dates {
-        max-height: 60vh;
-        overflow: auto;
-      }
-      #dates button {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        border: 0;
-        width: 100%;
-        margin-bottom: 3px;
-        font-variant-numeric: tabular-nums;
-      }
-      #dates button.selected {
-        background: #e6f0e8;
-        color: var(--green);
-      }
-      #report {
-        min-height: 290px;
-      }
-      #report > p {
-        line-height: 1.65;
-      }
-      #report h3 {
-        font:
-          600 18px ui-monospace,
-          monospace;
-        margin: 0 0 7px;
-      }
-      .result {
-        border-top: 1px solid var(--line);
-        padding: 16px 0;
-      }
-      .result p {
-        margin: 4px 0;
-        color: #3e574d;
-      }
-      .empty {
-        color: #607369;
-        padding: 22px 0;
-      }
-      .form {
-        max-width: 760px;
-      }
-      fieldset {
-        margin: 16px 0;
-        padding: 20px;
-      }
-      label {
-        display: block;
-        font-weight: 550;
-        margin: 14px 0 5px;
-      }
-      input,
-      textarea,
-      select {
-        padding: 9px 10px;
-        width: 100%;
-        border: 1px solid #bfcac2;
-        border-radius: 6px;
-        background: #fcfdfa;
-        color: #142d22;
-      }
-      textarea {
-        min-height: 62px;
-      }
-      .row {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 18px;
-      }
-      #feedback {
-        white-space: pre-wrap;
-        min-height: 22px;
-        color: var(--green);
-      }
-      #feedback.error {
-        color: #923d24;
-      }
-      [hidden] {
-        display: none !important;
-      }
-      button:focus-visible,
-      input:focus-visible,
-      textarea:focus-visible,
-      select:focus-visible {
-        outline: 2px solid #438f70;
-        outline-offset: 2px;
-      }
+      /* WORKBENCH_CSS */
     </style>
   </head>
   <body>
-    <header>
-      <strong>AF Selector</strong>
-      <nav>
-        <button id="historyTab" aria-selected="true">筛选记录</button
-        ><button id="settingsTab" aria-selected="false">行情与调度</button>
+    <aside class="rail">
+      <div class="brand">
+        <span class="monogram" aria-hidden="true">af</span
+        ><strong>AF Selector</strong>
+      </div>
+      <nav aria-label="工作区">
+        <button id="deskTab" aria-current="page">
+          <i aria-hidden="true">▥</i>研究工作台</button
+        ><button id="archiveTab"><i aria-hidden="true">▤</i>运行档案</button
+        ><button id="settingsTab">
+          <i aria-hidden="true">⚙</i>行情与调度
+        </button>
       </nav>
-    </header>
+      <div class="railbottom">
+        <span class="led"></span>本地工作区<small id="railSource"
+          >尚未连接行情源</small
+        >
+      </div>
+    </aside>
     <main>
-      <section id="history">
-        <div class="title">
-          <h1>盘后筛选</h1>
-          <button id="run" class="primary">立即检查</button>
+      <header class="mast">
+        <div class="crumb">
+          研究中心 <span>/</span> <b id="location">研究工作台</b>
         </div>
-        <div id="status" role="status">正在读取任务状态…</div>
-        <div class="layout">
-          <aside>
-            <h2>运行记录</h2>
-            <div id="dates"></div>
-          </aside>
-          <article id="report"></article>
+        <time id="clock"></time>
+      </header>
+      <section id="desk">
+        <div class="heading">
+          <div>
+            <h1>盘后研究工作台</h1>
+            <p id="context"></p>
+          </div>
+          <div class="actions">
+            <button id="mode">浏览示例</button
+            ><button id="run" class="primary">运行筛选</button>
+          </div>
         </div>
+        <div id="status" role="status"></div>
+        <section class="summary" aria-label="筛选概览">
+          <div>
+            <label>观察股票池</label><strong id="count">—</strong
+            ><small>只</small>
+          </div>
+          <div>
+            <label>策略入选</label><strong id="winners">—</strong
+            ><small>只</small>
+          </div>
+          <div>
+            <label>目标交易日</label><strong class="date" id="day">—</strong>
+          </div>
+          <div>
+            <label>定时筛选 · 上海</label
+            ><strong class="date" id="schedule">—</strong>
+          </div>
+        </section>
+        <div class="analysis">
+          <article class="plotpanel">
+            <div class="panelhead">
+              <div>
+                <span class="eyeline">个股走势</span>
+                <h2 id="chartName">请选择股票</h2>
+              </div>
+              <div class="range" aria-label="图表区间">
+                <button data-range="5">5 日</button
+                ><button data-range="10">10 日</button
+                ><button data-range="21" aria-pressed="true">21 日</button>
+              </div>
+            </div>
+            <div class="quote">
+              <strong id="price">—</strong><span>元</span
+              ><small id="chartDate"></small>
+            </div>
+            <div class="plot">
+              <canvas id="chart" aria-label="收盘价与成交量走势"></canvas>
+              <div id="plotEmpty"></div>
+              <output id="crosshair" hidden></output>
+            </div>
+            <div class="legend">
+              <span>收盘价</span><span>前 20 日最高价</span><span>成交量</span>
+            </div>
+          </article>
+          <article class="rules">
+            <div class="panelhead">
+              <h2>策略判定</h2>
+              <span id="verdict" class="tag"></span>
+            </div>
+            <p class="strategy">放量突破</p>
+            <div id="conditions"></div>
+          </article>
+        </div>
+        <article class="pool">
+          <div class="panelhead">
+            <div>
+              <h2>股票池明细</h2>
+              <small id="poolScope"></small>
+            </div>
+            <div class="actions">
+              <select id="filter" aria-label="筛选股票状态">
+                <option value="all">全部状态</option>
+                <option value="yes">仅看入选</option>
+                <option value="no">未入选</option>
+                <option value="halt">停牌</option></select
+              ><input
+                id="search"
+                type="search"
+                aria-label="搜索股票代码"
+                placeholder="搜索代码"
+              />
+            </div>
+          </div>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>证券代码</th>
+                  <th>收盘价</th>
+                  <th>前 20 日高点</th>
+                  <th>量比¹</th>
+                  <th>筛选结果</th>
+                </tr>
+              </thead>
+              <tbody id="stocks"></tbody>
+            </table>
+          </div>
+          <small class="note">¹ 当日成交量 ÷ 前 5 个交易日平均成交量。</small>
+        </article>
+      </section>
+      <section id="archive" hidden>
+        <div class="heading">
+          <div>
+            <h1>运行档案</h1>
+            <p>按交易日查看已保存的股票池和筛选依据。</p>
+          </div>
+        </div>
+        <div id="archives"></div>
       </section>
       <section id="settings" hidden class="form">
         <h1>行情与调度</h1>
@@ -302,7 +198,8 @@
               日均量的 2 倍。
             </p>
             <div class="actions">
-              <button class="primary" id="save">保存设置</button
+              <button class="primary" id="saveRun">保存并筛选</button
+              ><button id="save">保存设置</button
               ><button type="button" id="test">测试已保存的行情源</button>
             </div>
           </fieldset>
@@ -319,208 +216,11 @@
           </p>
         </fieldset>
       </section>
+
       <p id="feedback" role="status" aria-live="polite"></p>
     </main>
     <script>
-      const $ = (id) => document.getElementById(id);
-      const sources = {
-        hithink: "同花顺",
-        cli: "本机 CLI",
-        http: "自定义 HTTP",
-      };
-      const adjustments = {
-        none: "不复权",
-        forward: "前复权",
-        backward: "后复权",
-      };
-      let runs = [],
-        selected = "",
-        filled = false,
-        enabled = false,
-        busy = false;
-      function post(action, extra = {}) {
-        window.ipc.postMessage(JSON.stringify({ action, ...extra }));
-      }
-      function working(value) {
-        busy = value;
-        for (const id of ["save", "test", "run", "agent"])
-          $(id).disabled = value;
-      }
-      function request(action, extra) {
-        if (busy) return;
-        working(true);
-        $("feedback").className = "";
-        $("feedback").textContent = "正在处理…";
-        post(action, extra);
-      }
-      function tab(settings) {
-        $("settings").hidden = !settings;
-        $("history").hidden = settings;
-        $("settingsTab").setAttribute("aria-selected", settings);
-        $("historyTab").setAttribute("aria-selected", !settings);
-        $("feedback").textContent = "";
-      }
-      $("historyTab").onclick = () => tab(false);
-      $("settingsTab").onclick = () => tab(true);
-      function fields() {
-        const type = $("kind").value;
-        $("addrRow").hidden = type === "hithink";
-        $("addrLabel").textContent =
-          type === "cli"
-            ? "适配器可执行文件的绝对路径"
-            : "兼容行情协议的 HTTP 地址";
-        $("keyRow").hidden = type === "cli";
-      }
-      $("kind").onchange = () => {
-        $("key").value = "";
-        $("address").value = "";
-        fields();
-      };
-      function line(parent, tag, value, cls = "") {
-        const node = document.createElement(tag);
-        node.textContent = value;
-        node.className = cls;
-        parent.append(node);
-        return node;
-      }
-      const identity = (r) =>
-        JSON.stringify([r.day, r.at, r.source, r.symbols]);
-      function render() {
-        const dates = $("dates"),
-          panel = $("report");
-        dates.replaceChildren();
-        panel.replaceChildren();
-        if (!runs.length) {
-          line(dates, "small", "暂无记录");
-          line(panel, "h2", "等待首次筛选");
-          line(
-            panel,
-            "p",
-            "在「行情与调度」中保存行情源和股票池，然后点击「立即检查」。",
-            "empty",
-          );
-          return;
-        }
-        let active = runs.find((r) => identity(r) === selected) || runs[0];
-        selected = identity(active);
-        for (const r of runs) {
-          const b = line(
-            dates,
-            "button",
-            r.day,
-            identity(r) === selected ? "selected" : "",
-          );
-          line(b, "small", r.picks.length + " 只");
-          b.onclick = () => {
-            selected = identity(r);
-            render();
-          };
-        }
-        line(panel, "h2", active.day + " 入选结果");
-        line(
-          panel,
-          "p",
-          sources[active.source] +
-            " · " +
-            adjustments[active.adjust] +
-            " · 股票池 " +
-            active.symbols.length +
-            " 只 · 入选 " +
-            active.picks.length +
-            " 只",
-          "muted",
-        );
-        if (active.address) line(panel, "small", active.address);
-        if (active.suspended.length)
-          line(panel, "p", "当日停牌：" + active.suspended.join("、"), "muted");
-        if (!active.picks.length)
-          line(
-            panel,
-            "p",
-            "本次筛选已完成，没有股票同时满足两项条件。",
-            "empty",
-          );
-        const num = (n) =>
-          n.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
-        for (const p of active.picks) {
-          const box = document.createElement("div");
-          box.className = "result";
-          panel.append(box);
-          line(box, "h3", p.symbol);
-          line(
-            box,
-            "p",
-            "收盘价 " +
-              num(p.close) +
-              " 元，突破前 20 个交易日最高价 " +
-              num(p.previous_high) +
-              " 元。",
-          );
-          line(
-            box,
-            "p",
-            "成交量 " +
-              num(p.volume) +
-              " 股，是前 5 日均量 " +
-              num(p.average_volume) +
-              " 股的 " +
-              num(p.volume / p.average_volume) +
-              " 倍。",
-          );
-        }
-      }
-      window.receive = (msg) => {
-        if (msg.action !== "state") working(false);
-        const v = msg.view;
-        if (v) {
-          const wasViewingLatest =
-            runs.length && selected === identity(runs[0]);
-          runs = v.runs;
-          if (wasViewingLatest) selected = "";
-          $("status").textContent = v.status ? v.status[0] : "尚未配置行情源";
-          enabled = msg.enabled;
-          $("agentState").textContent = enabled
-            ? "已启用，关闭窗口后仍会检查任务。"
-            : "当前仅在窗口打开时自动检查。";
-          $("agent").textContent = enabled ? "停用后台任务" : "启用后台任务";
-          if (!filled || (msg.action === "save" && !msg.error)) {
-            const c = v.config;
-            $("kind").value = c.kind;
-            $("address").value = c.address;
-            $("symbols").value = c.symbols.join(", ");
-            $("adjust").value = c.adjust;
-            $("time").value = c.time.slice(0, 5);
-            $("key").value = "";
-            fields();
-            filled = true;
-          }
-          render();
-        }
-        if (msg.error || msg.notice) {
-          $("feedback").className = msg.error ? "error" : "";
-          $("feedback").textContent = msg.error || msg.notice;
-        }
-      };
-      $("form").onsubmit = (e) => {
-        e.preventDefault();
-        request("save", {
-          config: {
-            kind: $("kind").value,
-            address: $("address").value,
-            symbols: $("symbols")
-              .value.split(/[\s,，、]+/)
-              .filter(Boolean),
-            adjust: $("adjust").value,
-            time: $("time").value + ":00",
-          },
-          key: $("key").value,
-        });
-      };
-      $("test").onclick = () => request("test");
-      $("run").onclick = () => request("tick");
-      $("agent").onclick = () => request(enabled ? "disable" : "enable");
-      fields();
-      post("state");
+      // WORKBENCH_JS
     </script>
   </body>
 </html>

@@ -67,6 +67,14 @@ fn saturday_recovery_is_atomic_and_reproducible() {
     let run = &rows[0];
     assert_eq!(run["day"], "2026-11-20");
     assert_eq!(run["picks"].as_array().unwrap().len(), 1);
+    let review_id = run["id"].as_i64().unwrap();
+    let snapshot = reopened.review(review_id).unwrap();
+    assert_eq!(snapshot["metrics"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        snapshot["prices"]["600519.SH"].as_array().unwrap().len(),
+        21
+    );
+    assert_eq!(snapshot["days"][20], "2026-11-20");
     let p = &run["picks"][0];
     assert_eq!(p["symbol"], "600519.SH");
     assert_eq!(p["previous_high"], 10.0);
@@ -76,6 +84,7 @@ fn saturday_recovery_is_atomic_and_reproducible() {
     reopened.tick(at("2026-11-23T09:00:00Z")).unwrap();
     let calls = fs::read_to_string(d.path().join("calls")).unwrap();
     let last: serde_json::Value = serde_json::from_str(calls.lines().last().unwrap()).unwrap();
+    assert_eq!(reopened.review(review_id).unwrap(), snapshot);
     assert_eq!(last["start"], "2026-11-23");
     assert_eq!(last["end"], "2026-11-23");
     assert_eq!(
@@ -130,4 +139,20 @@ fn adjusted_history_refetched_and_pool_changes_keep_old_runs() {
     s.save(cfg, "").unwrap();
     s.tick(at("2026-11-23T09:00:00Z")).unwrap();
     assert_eq!(s.view().unwrap()["runs"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn older_reports_retain_original_metrics_without_inventing_a_price_history() {
+    let dir = tempdir().unwrap();
+    let mut store = setup(dir.path());
+    store.tick(at("2026-11-21T03:00:00Z")).unwrap();
+    let run = &store.view().unwrap()["runs"][0];
+    let id = run["id"].as_i64().unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("screening.sqlite")).unwrap();
+    db.execute("DELETE FROM reviews WHERE run_id=?1", [id])
+        .unwrap();
+    let review = store.review(id).unwrap();
+    assert_eq!(review["metrics"], run["picks"]);
+    assert_eq!(review["legacy"], true);
+    assert_eq!(review["days"], serde_json::json!([]));
 }

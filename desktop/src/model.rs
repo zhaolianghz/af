@@ -148,14 +148,22 @@ pub struct Pick {
     pub average_volume: f64,
 }
 
-pub fn screen(
+impl Pick {
+    pub fn qualifies(&self) -> bool {
+        self.close > self.previous_high
+            && self.average_volume > 0.0
+            && self.volume >= 2.0 * self.average_volume
+    }
+}
+
+pub fn assess(
     cfg: &Config,
     days: &[Date],
     series: &Series,
     suspended: &BTreeSet<String>,
 ) -> Result<Vec<Pick>> {
     ensure!(days.len() == LOOKBACK + 1, "日线窗口长度错误");
-    let mut picks = Vec::new();
+    let mut assessments = Vec::new();
     for symbol in &cfg.symbols {
         if suspended.contains(symbol) {
             continue;
@@ -176,18 +184,13 @@ pub fn screen(
             .map(|b| b.volume)
             .sum::<f64>()
             / 5.0;
-        if today.close > previous_high
-            && average_volume > 0.0
-            && today.volume >= 2.0 * average_volume
-        {
-            picks.push(Pick {
-                symbol: symbol.clone(),
-                close: today.close,
-                previous_high,
-                volume: today.volume,
-                average_volume,
-            });
-        }
+        assessments.push(Pick {
+            symbol: symbol.clone(),
+            close: today.close,
+            previous_high,
+            volume: today.volume,
+            average_volume,
+        });
     }
-    Ok(picks)
+    Ok(assessments)
 }

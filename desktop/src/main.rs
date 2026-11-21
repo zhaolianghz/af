@@ -23,12 +23,17 @@ use wry::WebViewBuilder;
 #[derive(Deserialize)]
 struct Request {
     action: String,
+    id: Option<i64>,
     config: Option<Config>,
     key: Option<String>,
 }
 
 fn dispatch(dir: &Path, req: Request) -> Result<Value> {
     let mut store = Store::open(dir)?;
+    if req.action == "review" {
+        let id = req.id.context("缺少筛选记录")?;
+        return Ok(json!({"action":"review","id":id,"snapshot":store.review(id)?}));
+    }
     let notice = match req.action.as_str() {
         "state" => String::new(),
         "save" => {
@@ -82,9 +87,9 @@ fn gui() -> Result<()> {
     let dir = store::home()?;
     let event_loop = EventLoopBuilder::<Value>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("AF Selector · 盘后筛选")
-        .with_inner_size(LogicalSize::new(1040, 720))
-        .with_min_inner_size(LogicalSize::new(740, 540))
+        .with_title("AF Selector · 研究工作台")
+        .with_inner_size(LogicalSize::new(1250, 820))
+        .with_min_inner_size(LogicalSize::new(860, 600))
         .build(&event_loop)?;
     let proxy = event_loop.create_proxy();
     let (sender, receiver) = mpsc::channel::<Request>();
@@ -106,7 +111,11 @@ fn gui() -> Result<()> {
     });
     let send = sender.clone();
     let web = WebViewBuilder::new()
-        .with_html(include_str!("index.html"))
+        .with_html(
+            include_str!("index.html")
+                .replace("/* WORKBENCH_CSS */", include_str!("workbench.css"))
+                .replace("// WORKBENCH_JS", include_str!("workbench.js")),
+        )
         .with_navigation_handler(|url| url == "about:blank")
         .with_ipc_handler(move |r| {
             if let Ok(req) = serde_json::from_str(r.body()) {
@@ -133,6 +142,7 @@ fn gui() -> Result<()> {
             Event::UserEvent(msg) if msg["refresh"] == true => {
                 let _ = sender.send(Request {
                     action: "state".into(),
+                    id: None,
                     config: None,
                     key: None,
                 });
