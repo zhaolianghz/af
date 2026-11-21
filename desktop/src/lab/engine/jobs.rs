@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 
-use super::super::data;
+use super::super::{chat, data};
 use super::{artifacts, decode, flows, graph, now, number, string};
 use graph::{Node, Ready};
 
@@ -16,6 +16,8 @@ pub(super) struct Trigger {
     pub origin: String,
     pub project: Option<i64>,
     pub session: Option<i64>,
+    pub source_message: Option<i64>,
+    pub rerun: bool,
     pub parent: Option<i64>,
     pub retry_of: Option<i64>,
     pub attempt: i64,
@@ -107,12 +109,37 @@ pub(super) fn run(db: &mut Connection, dir: &Path, a: &Value) -> Result<Value> {
             origin: origin.into(),
             project,
             session: a["session"].as_i64(),
+            source_message: a["source_message"].as_i64(),
+            rerun: a["rerun"] == true,
             parent: a["parent"].as_i64(),
             version,
             attempt: 1,
             ..Default::default()
         },
     )
+}
+
+// Older edited proposals could share the same message ID while carrying distinct plans.
+// Compare their immutable run snapshots before deciding that a tap is a duplicate.
+fn existing_submission(
+    db: &Connection,
+    session: i64,
+    source: i64,
+    plan: &Value,
+) -> Result<Option<i64>> {
+    let mut stmt = db.prepare(
+        "SELECT r.id,r.plan FROM lab_messages m JOIN lab_runs r
+        ON r.id=json_extract(m.metadata,'$.run') AND r.session=m.session
+        WHERE m.session=? AND m.role='tool' AND json_extract(m.metadata,'$.source_message')=?
+        ORDER BY m.id DESC",
+    )?;
+    let mut rows = stmt.query(params![session, source])?;
+    while let Some(row) = rows.next()? {
+        if super::same_plan(db, &decode(row.get(1)?)?, plan) {
+            return Ok(Some(row.get(0)?));
+        }
+    }
+    Ok(None)
 }
 
 pub(super) fn enqueue(db: &mut Connection, dir: &Path, ready: Ready, t: Trigger) -> Result<Value> {
@@ -165,6 +192,36 @@ pub(super) fn enqueue(db: &mut Connection, dir: &Path, ready: Ready, t: Trigger)
     }
     let p = &ready.plan;
     let c = &p.context;
+    let plan = serde_json::to_value(p)?;
+    let chat_session = t
+        .session
+        .filter(|_| t.origin == "chat" || t.retry_of.is_some());
+    let mut source = t.source_message;
+    if let Some(session) = chat_session {
+        if let Some(previous) = t.retry_of {
+            source=tx.query_row("SELECT json_extract(metadata,'$.source_message') FROM lab_messages
+                WHERE session=? AND role='tool' AND json_extract(metadata,'$.run')=? ORDER BY id DESC LIMIT 1",
+                params![session,previous],|r|r.get::<_,Option<i64>>(0)).optional()?.flatten();
+        } else if let Some(message) = source {
+            let proposal: String = tx
+                .query_row(
+                    "SELECT json_extract(metadata,'$.plan') FROM lab_messages
+                WHERE id=? AND session=? AND role='assistant'",
+                    params![message, session],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .context("研究计划消息不属于此会话")?;
+            if !super::same_plan(&tx, &decode(proposal)?, &plan) {
+                bail!("提交的计划与会话消息不一致");
+            }
+            if !t.rerun
+                && let Some(id) = existing_submission(&tx, session, message, &plan)?
+            {
+                return Ok(json!({"id":id,"workflow_version":t.version,"deduplicated":true}));
+            }
+        }
+    }
     let raw = serde_json::to_string(p)?;
     tx.execute("INSERT INTO lab_runs(plan,origin,project,session,parent,retry_of,attempt,workflow_version,business_key,
         source,status,created_at,dataset,pool,strategy,first_day,last_day)
@@ -179,6 +236,9 @@ pub(super) fn enqueue(db: &mut Connection, dir: &Path, ready: Ready, t: Trigger)
     if let Some(key) = &t.business {
         tx.execute("INSERT INTO lab_formal_runs(business_key,run) VALUES(?,?) ON CONFLICT(business_key) DO UPDATE SET run=excluded.run",
             params![key,id])?;
+    }
+    if let Some(session) = chat_session {
+        chat::submitted(&tx, session, id, &plan, source, t.retry_of)?;
     }
     // The lock precedes publication of the queued row. A reader can never mistake a new job for an orphan.
     let owner = lockfile(dir, id)?;
@@ -595,7 +655,7 @@ pub(super) fn retry(db: &mut Connection, dir: &Path, id: i64) -> Result<Value> {
             attempt: prior["attempt"].as_i64().unwrap_or(1) + 1,
             version: prior["workflow_version"].as_i64(),
             business,
-            schedule: None,
+            ..Default::default()
         },
     )
 }

@@ -600,6 +600,14 @@ pub(super) fn stage_report(dir: &Path, run: i64, n: &Node, v: &Value) -> Result<
 
 pub(super) fn summary(tool: &str, v: &Value) -> Value {
     let count = |field: &str| v[field].as_array().map(Vec::len).unwrap_or(0);
+    let day_sum = |metric: &str| {
+        v["days"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|day| day[metric].as_u64())
+            .sum::<u64>()
+    };
     match tool {
         "load" => json!({"symbols":count("symbols"),"days":count("days"),"source":v["source"]}),
         "check" => {
@@ -607,10 +615,11 @@ pub(super) fn summary(tool: &str, v: &Value) -> Value {
         }
         "replay" => {
             json!({"days":count("days"),"symbols":count("symbols"),"coverage":v["coverage"],
-            "hits":v["days"].as_array().into_iter().flatten().filter_map(|x|x["hits"].as_u64()).sum::<u64>(),"partial":v["partial"]})
+            "hits":day_sum("hits"),"partial":v["partial"]})
         }
         "compare" => {
-            json!({"days":count("days"),"totals":v["totals"],"comparable":v["comparable"],"partial":v["partial"]})
+            json!({"days":count("days"),"totals":v["totals"],"shared_valid":day_sum("shared_valid"),
+                "comparable":v["comparable"],"partial":v["partial"]})
         }
         "explain" => json!({"date":v["date"],"symbols":count("rows"),"symbol":v["symbol"]}),
         "report" => json!({"files":v["files"],"input":v["input"]}),

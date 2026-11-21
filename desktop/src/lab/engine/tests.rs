@@ -663,3 +663,144 @@ fn changing_a_schedule_to_a_new_data_revision_links_the_new_formal_attempt() {
     assert_eq!(lab.artifact(old, "replay"), old_artifact);
     assert_eq!(tick("2026-11-21T11:01"), new);
 }
+
+#[test]
+fn concurrent_chat_submissions_and_retries_commit_their_transcripts_atomically() {
+    let lab = Lab::new();
+    let session = lab.call("chat.create", json!({"project":1,"name":"并发会话"}))["id"]
+        .as_i64()
+        .unwrap();
+    let mut plan = lab.plan("screen");
+    append(&mut plan, "report", "report", "replay", json!({}));
+    let message = lab.call("chat.attach", json!({"id":session,"plan":plan}))["id"]
+        .as_i64()
+        .unwrap();
+    let submit = json!({"op":"chat.execute","id":session,"message":message});
+    let db = open(lab.folder.path()).unwrap();
+    let reject_message = || {
+        db.execute_batch(
+            "CREATE TRIGGER reject_tool_message BEFORE INSERT ON lab_messages
+        WHEN NEW.role='tool' BEGIN SELECT RAISE(ABORT,'transcript write fault'); END;",
+        )
+        .unwrap()
+    };
+    let restore_message = || {
+        db.execute_batch("DROP TRIGGER reject_tool_message")
+            .unwrap()
+    };
+    let count_runs = || {
+        db.query_row(
+            "SELECT count(*) FROM lab_runs WHERE session=?",
+            [session],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let count_tools = || {
+        db.query_row(
+            "SELECT count(*) FROM lab_messages WHERE session=? AND role='tool'",
+            [session],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    reject_message();
+    assert!(call(lab.folder.path(), &submit).is_err());
+    assert_eq!((count_runs(), count_tools()), (0, 0));
+    restore_message();
+    let race = |request: Value| {
+        let barrier = Arc::new(Barrier::new(4));
+        thread::scope(|scope| {
+            (0..4)
+                .map(|_| {
+                    let barrier = barrier.clone();
+                    let req = &request;
+                    let dir = lab.folder.path();
+                    scope.spawn(move || {
+                        barrier.wait();
+                        call(dir, req).unwrap()["id"].as_i64().unwrap()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        })
+    };
+    let obstruction = lab.folder.path().join("reports");
+    fs::write(&obstruction, "受控写入故障").unwrap();
+    let attempts = race(submit.clone());
+    let first = attempts[0];
+    assert!(attempts.iter().all(|id| *id == first));
+    assert_eq!(lab.wait(first)["status"], "failed");
+    assert_eq!((count_runs(), count_tools()), (1, 1));
+    fs::remove_file(obstruction).unwrap();
+    let retry = json!({"op":"chat.retry","id":session,"run":first});
+    reject_message();
+    assert!(call(lab.folder.path(), &retry).is_err());
+    assert_eq!((count_runs(), count_tools()), (1, 1));
+    restore_message();
+    let retries = race(retry);
+    let second = retries[0];
+    assert!(retries.iter().all(|id| *id == second));
+    assert_ne!(first, second);
+    assert_eq!(lab.wait(second)["status"], "success");
+    assert_eq!((count_runs(), count_tools()), (2, 2));
+    let transcript = lab.call("chat.get", json!({"id":session}));
+    let tools: Vec<_> = transcript["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "tool")
+        .collect();
+    assert_eq!(tools[0]["run"], first);
+    assert_eq!(tools[0]["source_message"], message);
+    assert_eq!(tools[1]["run"], second);
+    assert_eq!(tools[1]["source_message"], message);
+    assert_eq!(tools[1]["retry_of"], first);
+    assert_eq!(call(lab.folder.path(), &submit).unwrap()["id"], second);
+    let third = lab.call(
+        "chat.execute",
+        json!({"id":session,"message":message,"rerun":true}),
+    )["id"]
+        .as_i64()
+        .unwrap();
+    assert_ne!(third, second);
+    assert_eq!(lab.wait(third)["status"], "success");
+    assert_eq!((count_runs(), count_tools()), (3, 3));
+}
+
+#[test]
+fn comparison_step_persists_the_shared_denominator_for_zero_changes() {
+    let lab = Lab::new();
+    let mut p = lab.plan("compare");
+    p["nodes"][3]["params"] = json!({});
+    let shared = |plan: &Value| {
+        let id = lab.start(plan);
+        let trace = lab.wait(id);
+        let summary = &trace["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["tool"] == "compare")
+            .unwrap()["output_summary"];
+        let artifact = lab.artifact(id, "compare");
+        let valid: u64 = artifact["days"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|day| day["shared_valid"].as_u64().unwrap())
+            .sum();
+        assert_eq!(summary["shared_valid"], valid);
+        assert_eq!(summary["totals"]["added"], 0);
+        assert_eq!(summary["totals"]["removed"], 0);
+        valid
+    };
+    assert!(shared(&p) > 0);
+    let absent = lab.call(
+        "data.pool.save",
+        json!({"name":"未知覆盖","symbols":["000999.SZ"]}),
+    );
+    p["context"]["pool"] = absent["id"].clone();
+    assert_eq!(shared(&p), 0);
+}
