@@ -22,6 +22,17 @@ impl Default for FeeConfig {
     }
 }
 
+impl From<&crate::market::FeeTemplate> for FeeConfig {
+    fn from(t: &crate::market::FeeTemplate) -> Self {
+        Self {
+            commission_rate: t.commission_rate,
+            min_commission: t.min_commission,
+            transfer_rate: t.transfer_fee_rate,
+            stamp_rate: t.stamp_duty_sell,
+        }
+    }
+}
+
 pub fn calculate_fees(side: &str, price: f64, qty: i64, config: &FeeConfig) -> (f64, f64, f64) {
     let amount = price * qty as f64;
     let commission = (amount * config.commission_rate).max(config.min_commission);

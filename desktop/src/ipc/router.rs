@@ -191,6 +191,40 @@ impl RpcRouter {
                     let events = engine.list_events(limit)?;
                     return Ok(serde_json::to_value(events)?);
                 }
+                "market.profile.list" => {
+                    let mut stmt = wb.conn.prepare(
+                        "SELECT market_id, name, timezone, currency, lot_size, settlement_days, price_limit_pct, sessions_json, fee_template_json, is_default
+                         FROM market_profiles ORDER BY is_default DESC, market_id ASC",
+                    )?;
+                    let rows = stmt.query_map([], |r| {
+                        let sess_str: String = r.get(7)?;
+                        let fee_str: String = r.get(8)?;
+                        Ok(crate::market::MarketProfile {
+                            market_id: r.get(0)?,
+                            name: r.get(1)?,
+                            timezone: r.get(2)?,
+                            currency: r.get(3)?,
+                            lot_size: r.get(4)?,
+                            settlement_days: r.get(5)?,
+                            price_limit_pct: r.get(6)?,
+                            sessions: serde_json::from_str(&sess_str).unwrap_or_default(),
+                            fee_template: serde_json::from_str(&fee_str).unwrap_or(
+                                crate::market::FeeTemplate {
+                                    commission_rate: 0.0003,
+                                    min_commission: 5.0,
+                                    stamp_duty_sell: 0.0005,
+                                    transfer_fee_rate: 0.00001,
+                                },
+                            ),
+                            is_default: r.get::<_, i64>(9)? != 0,
+                        })
+                    })?;
+                    let mut list = Vec::new();
+                    for r in rows {
+                        list.push(r?);
+                    }
+                    return Ok(serde_json::to_value(list)?);
+                }
                 _ => bail!("未知行情操作: {}", op),
             }
         }
@@ -248,14 +282,120 @@ impl RpcRouter {
             return Ok(serde_json::to_value(result)?);
         }
 
-        // 7. AI Assistant Domain
-        if op == "ai.chat" {
-            let query = payload["query"].as_str().context("缺少问题输入")?;
-            let reply = DeterministicPlanner::answer_query(query);
-            return Ok(serde_json::to_value(reply)?);
+        // 7. AI Assistant & Multi-Agent Domain
+        if op.starts_with("ai.") {
+            let gw_config: crate::ai::LlmConfig = wb
+                .get_setting("llm_gateway_config")?
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+
+            match op {
+                "ai.chat" => {
+                    let query = payload["query"].as_str().context("缺少问题输入")?;
+                    let reply = DeterministicPlanner::answer_query(query);
+                    return Ok(serde_json::to_value(reply)?);
+                }
+                "ai.agent.run" => {
+                    let role = payload["role"].as_str().context("缺少 Agent 角色")?;
+                    let mut orch = crate::ai::AgentOrchestrator::new(&wb.conn, gw_config);
+                    let res = orch.run_agent(role, payload)?;
+                    return Ok(res);
+                }
+                "ai.command_palette" => {
+                    let text = payload["text"].as_str().unwrap_or("今日复盘");
+                    let mut orch = crate::ai::AgentOrchestrator::new(&wb.conn, gw_config);
+                    let res = orch.command_palette(text)?;
+                    return Ok(res);
+                }
+                "ai.gateway.config" => {
+                    return Ok(serde_json::to_value(gw_config)?);
+                }
+                "ai.gateway.save_config" => {
+                    let cfg_val = payload["config"].clone();
+                    wb.set_setting("llm_gateway_config", &cfg_val)?;
+                    return Ok(json!({"status": "saved"}));
+                }
+                _ => bail!("未支持的 AI 操作: {}", op),
+            }
         }
 
-        // 8. Research Lab Domain
+        // 8. Memory Domain (Procedural, Semantic, Episodic & Proposals)
+        if op.starts_with("memory.") {
+            let mem = crate::memory::MemoryService::new(&wb.conn);
+            match op {
+                "memory.rules.list" => {
+                    let rules = mem.list_rules()?;
+                    return Ok(serde_json::to_value(rules)?);
+                }
+                "memory.rules.create" => {
+                    let code = payload["rule_code"].as_str().context("缺少规则代码")?;
+                    let title = payload["title"].as_str().context("缺少规则标题")?;
+                    let content = payload["content"].as_str().context("缺少规则内容")?;
+                    let category = payload["category"].as_str().unwrap_or("custom");
+                    let rule = mem.create_rule(code, title, content, category)?;
+                    return Ok(serde_json::to_value(rule)?);
+                }
+                "memory.rules.update" => {
+                    let id = payload["id"].as_i64().context("缺少规则ID")?;
+                    let title = payload["title"].as_str().context("缺少规则标题")?;
+                    let content = payload["content"].as_str().context("缺少规则内容")?;
+                    let category = payload["category"].as_str().unwrap_or("custom");
+                    mem.update_rule(id, title, content, category)?;
+                    return Ok(json!({"updated": id}));
+                }
+                "memory.rules.toggle" => {
+                    let id = payload["id"].as_i64().context("缺少规则ID")?;
+                    let is_active = payload["is_active"].as_bool().unwrap_or(true);
+                    mem.toggle_rule(id, is_active)?;
+                    return Ok(json!({"toggled": id, "is_active": is_active}));
+                }
+                "memory.rules.delete" => {
+                    let id = payload["id"].as_i64().context("缺少规则ID")?;
+                    mem.delete_rule(id)?;
+                    return Ok(json!({"deleted": id}));
+                }
+                "memory.entities.get" => {
+                    let symbol = payload["symbol"].as_str().context("缺少股票代码")?;
+                    let ent = mem.get_entity(symbol)?;
+                    return Ok(serde_json::to_value(ent)?);
+                }
+                "memory.entities.list" => {
+                    let list = mem.list_entities()?;
+                    return Ok(serde_json::to_value(list)?);
+                }
+                "memory.entities.save" => {
+                    let ent: crate::memory::SemanticEntity =
+                        serde_json::from_value(payload["entity"].clone())?;
+                    mem.save_entity(&ent)?;
+                    return Ok(json!({"status": "saved", "symbol": ent.symbol}));
+                }
+                "memory.episodes.list" => {
+                    let sym = payload["symbol"].as_str();
+                    let limit = payload["limit"].as_u64().unwrap_or(30) as usize;
+                    let eps = mem.list_episodes(sym, limit)?;
+                    return Ok(serde_json::to_value(eps)?);
+                }
+                "memory.proposals.list" => {
+                    let status = payload["status"].as_str();
+                    let props = mem.list_proposals(status)?;
+                    return Ok(serde_json::to_value(props)?);
+                }
+                "memory.proposals.action" => {
+                    let id = payload["id"].as_i64().context("缺少提议ID")?;
+                    let action = payload["action"].as_str().unwrap_or("accept"); // "accept" or "reject"
+                    mem.resolve_proposal(id, action)?;
+                    return Ok(json!({"resolved": id, "action": action}));
+                }
+                "memory.search" => {
+                    let q = payload["query"].as_str().unwrap_or("");
+                    let search_res = mem.search_memory(q)?;
+                    return Ok(serde_json::to_value(search_res)?);
+                }
+                _ => bail!("未支持的记忆操作: {}", op),
+            }
+        }
+
+        // 9. Research Lab Domain
         if op.starts_with("lab.")
             || op.starts_with("data.")
             || op.starts_with("engine.")

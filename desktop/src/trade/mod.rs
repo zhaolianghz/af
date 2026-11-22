@@ -10,6 +10,7 @@ pub use ledger::{
 };
 pub use plan::{
     PlanService, PositionSizeResult, TakeProfitTarget, TradePlan, calculate_position_size,
+    calculate_position_size_with_lot_size,
 };
 pub use risk::{RiskCheckResult, RiskConfig, RiskGate};
 pub use watchlist::{Watchlist, WatchlistItem, WatchlistService};

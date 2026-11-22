@@ -16,6 +16,7 @@ mod ipc;
 mod lab;
 mod market;
 mod mcp_client;
+mod memory;
 mod model;
 mod source;
 mod storage;

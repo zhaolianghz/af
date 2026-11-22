@@ -37,6 +37,22 @@ impl<'a> AlertEngine<'a> {
         Self { conn }
     }
 
+    pub fn create_rule(
+        &self,
+        symbol: &str,
+        rule_type: &str,
+        params: Value,
+        plan_id: Option<i64>,
+    ) -> Result<i64> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO alert_rules (symbol, rule_type, params_json, state, cooldown_sec, plan_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 'armed', 300, ?4, ?5, ?5)",
+            rusqlite::params![symbol, rule_type, params.to_string(), plan_id, now],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
     pub fn list_rules(&self, symbol: Option<&str>) -> Result<Vec<AlertRule>> {
         let sql = match symbol {
             Some(sym) => format!(
@@ -213,5 +229,32 @@ impl<'a> AlertEngine<'a> {
         }
 
         Ok(triggered_events)
+    }
+
+    pub fn evaluate_quotes_with_watcher(
+        &self,
+        quotes: &[MarketQuote],
+    ) -> Result<Vec<(AlertEvent, Option<crate::ai::WatcherAlertCard>)>> {
+        let events = self.evaluate_quotes(quotes)?;
+        let mut results = Vec::new();
+        let watcher = crate::ai::WatcherAgent::new(self.conn);
+        let mut gateway = crate::ai::LlmGateway::new(crate::ai::LlmConfig::default());
+
+        for ev in events {
+            let last_price = ev.snapshot["last"].as_f64().unwrap_or(0.0);
+            let watcher_card = watcher
+                .on_alert_triggered(
+                    &ev.symbol,
+                    "plan_entry",
+                    last_price,
+                    &ev.snapshot,
+                    &mut gateway,
+                )
+                .ok()
+                .map(|r| r.card);
+            results.push((ev, watcher_card));
+        }
+
+        Ok(results)
     }
 }

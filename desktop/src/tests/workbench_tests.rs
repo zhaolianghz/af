@@ -306,5 +306,231 @@ fn test_portfolio_backtest_with_ashare_rules() {
         .unwrap();
     assert!(res.total_return_pct > 0.0);
     assert!(res.daily_nav.len() == 30);
-    assert!(res.trades.len() >= 1);
+    assert!(!res.trades.is_empty());
+}
+
+#[test]
+fn test_market_profiles_and_multi_market() {
+    use crate::market::MarketProfile;
+
+    let cna = MarketProfile::cn_a();
+    assert_eq!(cna.market_id, "CN_A");
+    assert_eq!(cna.lot_size, 100);
+    assert_eq!(cna.settlement_days, 1);
+    assert_eq!(cna.price_limit_pct, Some(0.10));
+
+    let us = MarketProfile::us();
+    assert_eq!(us.market_id, "US");
+    assert_eq!(us.lot_size, 1);
+    assert_eq!(us.settlement_days, 0);
+    assert_eq!(us.price_limit_pct, None);
+
+    let hk = MarketProfile::hk();
+    assert_eq!(hk.market_id, "HK");
+    assert_eq!(hk.currency, "HKD");
+}
+
+#[test]
+fn test_three_tier_memory_service() {
+    use crate::memory::{EpisodicSnapshot, MemoryService, SemanticEntity};
+
+    let d = tempdir().unwrap();
+    let wb = WorkbenchDb::open(d.path()).unwrap();
+    let mem = MemoryService::new(&wb.conn);
+
+    // 1. Procedural Rules
+    let rules = mem.list_rules().unwrap();
+    assert!(!rules.is_empty()); // Seeding worked
+
+    // Verify system rule cannot be deleted
+    let sys_rule = rules.iter().find(|r| r.is_system).unwrap();
+    assert!(mem.delete_rule(sys_rule.id).is_err());
+
+    // Create custom rule & toggle
+    let custom = mem
+        .create_rule("RULE_CUSTOM_01", "测试自定义纪律", "测试内容", "custom")
+        .unwrap();
+    assert_eq!(custom.title, "测试自定义纪律");
+    mem.toggle_rule(custom.id, false).unwrap();
+    let active_rules = mem.get_active_rules(Some("custom")).unwrap();
+    assert!(active_rules.is_empty());
+
+    // 2. Semantic Entities
+    let ent = mem.get_entity("600519").unwrap().unwrap();
+    assert_eq!(ent.name, "贵州茅台");
+    assert!(!ent.historical_lessons.is_empty());
+
+    // 3. Episodic Snapshots
+    let ep_id = mem
+        .create_episode(&EpisodicSnapshot {
+            id: 0,
+            date: "2026-11-22".to_string(),
+            symbol: "600519".to_string(),
+            session_phase: "intra_day".to_string(),
+            trigger_event: "突破20日高点".to_string(),
+            context_summary: "放量突破".to_string(),
+            decision_action: "买入500股".to_string(),
+            actual_outcome: Some("日内浮盈+2.3%".to_string()),
+            review_notes: Some("严格执行计划".to_string()),
+            tags: vec!["突破".to_string(), "茅台".to_string()],
+            created_at: String::new(),
+        })
+        .unwrap();
+    assert!(ep_id > 0);
+    let ep_list = mem.list_episodes(Some("600519"), 10).unwrap();
+    assert_eq!(ep_list.len(), 1);
+
+    // 4. Memory Proposals
+    let prop_id = mem
+        .create_proposal(
+            "new_rule",
+            Some("RULE_TEST"),
+            "提议新纪律",
+            "测试理由",
+            &json!({"rule_code": "RULE_AUTO_99", "title": "提议新纪律", "content": "自动生成的纪律", "category": "risk"}),
+        )
+        .unwrap();
+    let props = mem.list_proposals(Some("pending")).unwrap();
+    assert_eq!(props.len(), 1);
+
+    // Accept proposal
+    mem.resolve_proposal(prop_id, "accept").unwrap();
+    let accepted_rule = mem
+        .list_rules()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.rule_code == "RULE_AUTO_99");
+    assert!(accepted_rule.is_some());
+
+    // 5. Search
+    let search_res = mem.search_memory("茅台").unwrap();
+    assert!(!search_res.matched_entities.is_empty());
+}
+
+#[test]
+fn test_risk_gate_with_memory_rules() {
+    use crate::memory::MemoryService;
+
+    let d = tempdir().unwrap();
+    let wb = WorkbenchDb::open(d.path()).unwrap();
+    let mem = MemoryService::new(&wb.conn);
+    let active_rules = mem.get_active_rules(Some("risk")).unwrap();
+
+    let gate = RiskGate::new(RiskConfig::default());
+
+    // Total assets 1,000,000. Risk 25,000 > 2.0% -> violates RULE_RISK_001
+    let check = gate.evaluate_plan(
+        "600519",
+        100.0,
+        95.0,
+        5000,
+        25_000.0,
+        1_000_000.0,
+        1_000_000.0,
+        &active_rules,
+    );
+    assert!(!check.passed);
+    assert!(check.errors.iter().any(|e| e.contains("触发纪律硬约束")));
+}
+
+#[test]
+fn test_multi_agent_orchestrator_and_palette() {
+    use crate::ai::{AgentOrchestrator, LlmConfig};
+
+    let d = tempdir().unwrap();
+    let wb = WorkbenchDb::open(d.path()).unwrap();
+
+    let mut orch = AgentOrchestrator::new(&wb.conn, LlmConfig::default());
+
+    // Test Scanner
+    let scan_res = orch
+        .run_agent("scanner", &json!({"query": "放量突破"}))
+        .unwrap();
+    assert_eq!(scan_res["status"], "success");
+    assert!(scan_res["candidates"].as_array().unwrap().len() >= 3);
+
+    // Test Planner
+    let plan_res = orch
+        .run_agent("planner", &json!({"symbol": "600519", "account_id": 1}))
+        .unwrap();
+    assert_eq!(plan_res["status"], "success");
+    assert_eq!(plan_res["draft"]["symbol"], "600519");
+    assert!(plan_res["draft"]["planned_qty"].as_i64().unwrap() >= 100);
+
+    // Test Watcher
+    let watch_res = orch
+        .run_agent(
+            "watcher",
+            &json!({"symbol": "600519", "rule_type": "plan_entry", "trigger_price": 100.5}),
+        )
+        .unwrap();
+    assert_eq!(watch_res["status"], "success");
+    assert!(
+        watch_res["card"]["trigger_fact"]
+            .as_str()
+            .unwrap()
+            .contains("600519")
+    );
+
+    // Test Reviewer
+    let rev_res = orch
+        .run_agent("reviewer", &json!({"account_id": 1}))
+        .unwrap();
+    assert_eq!(rev_res["status"], "success");
+    assert!(
+        rev_res["report"]["discipline_adherence_rate"]
+            .as_f64()
+            .unwrap()
+            > 0.8
+    );
+
+    // Test Command Palette (Cmd+K)
+    let pal_res = orch.command_palette("为贵州茅台起草买入计划").unwrap();
+    assert_eq!(pal_res["role"], "planner");
+
+    let pal_rev = orch.command_palette("今日收盘复盘").unwrap();
+    assert_eq!(pal_rev["role"], "reviewer");
+}
+
+#[test]
+fn test_alert_engine_watcher_integration() {
+    let d = tempdir().unwrap();
+    let wb = WorkbenchDb::open(d.path()).unwrap();
+    let engine = AlertEngine::new(&wb.conn);
+
+    let _ = engine
+        .create_rule(
+            "600519",
+            "price_entry",
+            json!({
+                "target_price": 100.0,
+                "condition": "lte",
+                "desc": "到达入场带"
+            }),
+            None,
+        )
+        .unwrap();
+
+    let quotes = vec![MarketQuote {
+        symbol: "600519".to_string(),
+        name: Some("贵州茅台".to_string()),
+        last: 99.5,
+        open: 100.0,
+        high: 100.5,
+        low: 99.0,
+        close_prev: 100.0,
+        pct_chg: -0.5,
+        volume: 50000.0,
+        turnover: 5000000.0,
+        time: Utc::now().to_rfc3339(),
+    }];
+
+    let results = engine.evaluate_quotes_with_watcher(&quotes).unwrap();
+    assert_eq!(results.len(), 1);
+    let (ev, card_opt) = &results[0];
+    assert_eq!(ev.symbol, "600519");
+    assert!(card_opt.is_some());
+    let card = card_opt.as_ref().unwrap();
+    assert_eq!(card.trigger_price, 99.5);
+    assert!(!card.evidence_ids.is_empty());
 }

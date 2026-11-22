@@ -176,6 +176,104 @@ impl WorkbenchDb {
                 day TEXT NOT NULL,
                 report TEXT NOT NULL,
                 UNIQUE(scope, day)
+            );
+
+            -- AI Native Trading Workbench Tables
+            CREATE TABLE IF NOT EXISTS market_profiles (
+                market_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                timezone TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                lot_size INTEGER NOT NULL,
+                settlement_days INTEGER NOT NULL,
+                price_limit_pct REAL,
+                sessions_json TEXT NOT NULL,
+                fee_template_json TEXT NOT NULL,
+                is_default INTEGER DEFAULT 0,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_rules (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_code TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                content TEXT NOT NULL,
+                category TEXT NOT NULL CHECK(category IN ('risk', 'entry', 'exit', 'timing', 'custom')),
+                is_active INTEGER DEFAULT 1,
+                is_system INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_entities (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                symbol TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                sector TEXT,
+                business_logic TEXT,
+                catalysts TEXT,
+                historical_lessons_json TEXT,
+                win_rate_stats_json TEXT,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_episodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                date TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                session_phase TEXT NOT NULL CHECK(session_phase IN ('pre_market', 'intra_day', 'post_market')),
+                trigger_event TEXT NOT NULL,
+                context_summary TEXT NOT NULL,
+                decision_action TEXT NOT NULL,
+                actual_outcome TEXT,
+                review_notes TEXT,
+                tags_json TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS memory_proposals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                proposal_type TEXT NOT NULL CHECK(proposal_type IN ('new_rule', 'update_rule', 'entity_note')),
+                target_key TEXT,
+                title TEXT NOT NULL,
+                reasoning TEXT NOT NULL,
+                proposed_content_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('pending', 'accepted', 'rejected')),
+                created_at TEXT NOT NULL,
+                resolved_at TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT UNIQUE NOT NULL,
+                agent_role TEXT NOT NULL,
+                title TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+                agent_role TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                model_used TEXT NOT NULL,
+                total_tokens INTEGER DEFAULT 0,
+                status TEXT NOT NULL,
+                result_json TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_steps (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id INTEGER NOT NULL REFERENCES agent_runs(id) ON DELETE CASCADE,
+                step_type TEXT NOT NULL CHECK(step_type IN ('thought', 'tool_call', 'tool_result', 'final_answer')),
+                tool_name TEXT,
+                tool_input_json TEXT,
+                tool_output_json TEXT,
+                evidence_id TEXT,
+                content TEXT,
+                created_at TEXT NOT NULL
             );",
         )?;
 
@@ -205,6 +303,133 @@ impl WorkbenchDb {
                 "INSERT INTO watchlists (id, name, created_at, updated_at) VALUES (1, '核心自选', ?1, ?2)",
                 params![now, now],
             )?;
+        }
+
+        // Ensure default market profiles exist
+        let profile_count: i64 =
+            conn.query_row("SELECT count(*) FROM market_profiles", [], |r| r.get(0))?;
+        if profile_count == 0 {
+            let now = Utc::now().to_rfc3339();
+            for prof in crate::market::MarketProfile::default_profiles() {
+                let sessions_json = serde_json::to_string(&prof.sessions)?;
+                let fee_json = serde_json::to_string(&prof.fee_template)?;
+                conn.execute(
+                    "INSERT INTO market_profiles (market_id, name, timezone, currency, lot_size, settlement_days, price_limit_pct, sessions_json, fee_template_json, is_default, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        prof.market_id,
+                        prof.name,
+                        prof.timezone,
+                        prof.currency,
+                        prof.lot_size,
+                        prof.settlement_days,
+                        prof.price_limit_pct,
+                        sessions_json,
+                        fee_json,
+                        if prof.is_default { 1 } else { 0 },
+                        now
+                    ],
+                )?;
+            }
+        }
+
+        // Ensure default procedural memory rules exist
+        let rule_count: i64 =
+            conn.query_row("SELECT count(*) FROM memory_rules", [], |r| r.get(0))?;
+        if rule_count == 0 {
+            let now = Utc::now().to_rfc3339();
+            let default_rules = vec![
+                (
+                    "RULE_RISK_001",
+                    "单票最大亏损限制",
+                    "单笔交易预估最大风险亏损额严禁超过总可用资金的 2.0%",
+                    "risk",
+                    1,
+                    1,
+                ),
+                (
+                    "RULE_TREND_002",
+                    "均线顺势原则",
+                    "不参与股价运行在 20 日均线之下的弱势标的",
+                    "entry",
+                    1,
+                    1,
+                ),
+                (
+                    "RULE_VOL_003",
+                    "放量突破确认",
+                    "突破买入必须伴随量比 >= 1.8 且日换手率 >= 3.0%",
+                    "entry",
+                    1,
+                    0,
+                ),
+                (
+                    "RULE_EXIT_004",
+                    "铁律止损执行",
+                    "一旦盘中跌破计划预设止损位，次日开盘坚决执行卖出，严禁抱侥幸心理补仓",
+                    "exit",
+                    1,
+                    1,
+                ),
+            ];
+            for (code, title, content, cat, active, sys) in default_rules {
+                conn.execute(
+                    "INSERT INTO memory_rules (rule_code, title, content, category, is_active, is_system, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![code, title, content, cat, active, sys, now, now],
+                )?;
+            }
+        }
+
+        // Ensure default semantic memory entities exist
+        let entity_count: i64 =
+            conn.query_row("SELECT count(*) FROM memory_entities", [], |r| r.get(0))?;
+        if entity_count == 0 {
+            let now = Utc::now().to_rfc3339();
+            let default_entities = vec![
+                (
+                    "600519",
+                    "贵州茅台",
+                    "白酒龙头",
+                    "高端白酒绝对垄断壁垒，批价为核心风向标",
+                    "商务需求恢复、提价预期",
+                    json!([
+                        "在消费淡季回踩半年线时分批低吸，历史胜率80%",
+                        "避开反腐或行业降速政策期追高"
+                    ])
+                    .to_string(),
+                    json!({"total_trades": 8, "win_rate": 0.75, "avg_r": 2.4}).to_string(),
+                ),
+                (
+                    "000001",
+                    "平安银行",
+                    "银行金融",
+                    "零售银行标杆，资产质量与宏观利率周期强相关",
+                    "降息降准、社融回暖、房地产风险出清",
+                    json!([
+                        "破净资产时左侧建仓需控制总仓位在10%以内",
+                        "注意息差缩窄压制反弹幅度"
+                    ])
+                    .to_string(),
+                    json!({"total_trades": 5, "win_rate": 0.60, "avg_r": 1.6}).to_string(),
+                ),
+                (
+                    "000858",
+                    "五粮液",
+                    "白酒龙头",
+                    "浓香型白酒龙头，与茅台形成高端双寡头格局",
+                    "中秋国庆旺季动销、渠道库存去化",
+                    json!(["双底形成伴随量能放大时进场", "突破前高若量能不济及时止盈"]).to_string(),
+                    json!({"total_trades": 6, "win_rate": 0.67, "avg_r": 2.1}).to_string(),
+                ),
+            ];
+            for (sym, name, sector, biz, cat, lessons, stats) in default_entities {
+                conn.execute(
+                    "INSERT INTO memory_entities (symbol, name, sector, business_logic, catalysts, historical_lessons_json, win_rate_stats_json, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![sym, name, sector, biz, cat, lessons, stats, now],
+                )?;
+            }
         }
 
         Ok(())
