@@ -1189,13 +1189,415 @@ function demoCandles(symbol, period) {
   });
 }
 
+// ============================================================================
+// MULTI-STRATEGY OVERLAY ENGINE (选股与复盘多策略同图叠加与管理系统)
+// ============================================================================
+
+const STRATEGY_CATALOG = [
+  // 选股策略库
+  {
+    type: "breakout",
+    name: "放量突破选股",
+    category: "选股",
+    icon: "🎯",
+    color: "#6366f1", // Indigo
+    entryRatio: 0.995,
+    stopRatio: 0.955,
+    targetRatio: 1.075,
+    signalOffset: -4,
+    desc: "突破前期平台高点放量确认，量比 ≥ 1.8 倍",
+  },
+  {
+    type: "macross",
+    name: "均线多头金叉",
+    category: "选股",
+    icon: "⚡",
+    color: "#f59e0b", // Amber
+    entryRatio: 0.985,
+    stopRatio: 0.95,
+    targetRatio: 1.055,
+    signalOffset: -2,
+    desc: "MA5 上穿 MA20 形成均线多头排列，回踩买入",
+  },
+  {
+    type: "smart_money",
+    name: "主力资金异动",
+    category: "选股",
+    icon: "💎",
+    color: "#06b6d4", // Cyan
+    entryRatio: 0.99,
+    stopRatio: 0.96,
+    targetRatio: 1.085,
+    signalOffset: -3,
+    desc: "机构大单净买入，筹码主升浪加速吸筹",
+  },
+  {
+    type: "pullback",
+    name: "缩量回踩年线",
+    category: "选股",
+    icon: "🔄",
+    color: "#0ea5e9", // Sky Blue
+    entryRatio: 0.975,
+    stopRatio: 0.945,
+    targetRatio: 1.065,
+    signalOffset: -5,
+    desc: "回踩中长期均线缩量企稳，胜率高安全边际充足",
+  },
+  {
+    type: "ai_momentum",
+    name: "AI多模态动量",
+    category: "选股",
+    icon: "🤖",
+    color: "#ec4899", // Pink
+    entryRatio: 1.0,
+    stopRatio: 0.962,
+    targetRatio: 1.09,
+    signalOffset: -1,
+    desc: "Scanner Agent 评分 88，量化动量因子共振",
+  },
+  {
+    type: "leader_relay",
+    name: "龙头首板接力",
+    category: "选股",
+    icon: "🚀",
+    color: "#f43f5e", // Rose
+    entryRatio: 1.01,
+    stopRatio: 0.97,
+    targetRatio: 1.10,
+    signalOffset: -1,
+    desc: "热点领涨龙头首板放量承接，分时回封跟进",
+  },
+
+  // 复盘与风控策略库
+  {
+    type: "post_close",
+    name: "收盘量价复盘",
+    category: "复盘",
+    icon: "🌙",
+    color: "#8b5cf6", // Purple
+    entryRatio: 1.0,
+    stopRatio: 0.965,
+    targetRatio: 1.05,
+    signalOffset: 0,
+    desc: "收盘价站稳均线，多头结构完好，安全边际良好",
+  },
+  {
+    type: "t1_overnight",
+    name: "T+1隔夜超短",
+    category: "复盘",
+    icon: "🔮",
+    color: "#10b981", // Emerald
+    entryRatio: 1.0,
+    stopRatio: 0.97,
+    targetRatio: 1.045,
+    signalOffset: 0,
+    isT1: true,
+    desc: "次日冲高分批止盈，A股T+1持仓权限允许离场",
+  },
+  {
+    type: "trailing_stop",
+    name: "波段跟踪止损",
+    category: "复盘",
+    icon: "🛡️",
+    color: "#d97706", // Dark Amber
+    entryRatio: 0.98,
+    stopRatio: 0.968,
+    targetRatio: 1.07,
+    signalOffset: -2,
+    desc: "沿MA5均线动态抬升保护止损位，防止利润回撤",
+  },
+  {
+    type: "support_resist",
+    name: "支撑阻力结构",
+    category: "复盘",
+    icon: "📐",
+    color: "#475569", // Slate
+    entryRatio: 0.99,
+    stopRatio: 0.955,
+    targetRatio: 1.08,
+    signalOffset: -4,
+    desc: "箱体下轨确立有效支撑，突破阻力位上看更高目标",
+  },
+];
+
+let activeStrategyOverlays = [];
+let activeOverlayStock = "";
+
+function createDefaultStrategyOverlays(basePrice) {
+  return [
+    {
+      id: "strat_breakout_" + Date.now(),
+      type: "breakout",
+      name: "放量突破选股",
+      category: "选股",
+      icon: "🎯",
+      color: "#6366f1",
+      entry: +(basePrice * 0.995).toFixed(2),
+      stop: +(basePrice * 0.955).toFixed(2),
+      target: +(basePrice * 1.075).toFixed(2),
+      signalOffset: -4,
+      desc: "20日高点突破放量确认，量比 1.8 倍",
+    },
+    {
+      id: "strat_macross_" + (Date.now() + 1),
+      type: "macross",
+      name: "均线多头金叉",
+      category: "选股",
+      icon: "⚡",
+      color: "#f59e0b",
+      entry: +(basePrice * 0.985).toFixed(2),
+      stop: +(basePrice * 0.95).toFixed(2),
+      target: +(basePrice * 1.055).toFixed(2),
+      signalOffset: -2,
+      desc: "MA5 上穿 MA20 形成均线多头排列",
+    },
+    {
+      id: "strat_post_close_" + (Date.now() + 2),
+      type: "post_close",
+      name: "收盘量价复盘",
+      category: "复盘",
+      icon: "🌙",
+      color: "#8b5cf6",
+      entry: +basePrice.toFixed(2),
+      stop: +(basePrice * 0.965).toFixed(2),
+      target: +(basePrice * 1.05).toFixed(2),
+      signalOffset: 0,
+      desc: "收盘价站稳均线，多头结构完好",
+    },
+    {
+      id: "strat_t1_overnight_" + (Date.now() + 3),
+      type: "t1_overnight",
+      name: "T+1隔夜超短",
+      category: "复盘",
+      icon: "🔮",
+      color: "#10b981",
+      entry: +basePrice.toFixed(2),
+      stop: +(basePrice * 0.97).toFixed(2),
+      target: +(basePrice * 1.045).toFixed(2),
+      signalOffset: 0,
+      isT1: true,
+      desc: "次日冲高止盈，A股T+1持仓权限允许离场",
+    },
+  ];
+}
+
+function ensureStrategyOverlaysForStock(sym, basePrice) {
+  if (activeOverlayStock !== sym || activeStrategyOverlays.length === 0) {
+    activeOverlayStock = sym;
+    activeStrategyOverlays = createDefaultStrategyOverlays(basePrice);
+  } else {
+    // Re-scale entry, stop, target if stock changed price scale
+    const sample = activeStrategyOverlays[0];
+    if (sample && Math.abs(sample.entry - basePrice) / basePrice > 0.4) {
+      activeStrategyOverlays.forEach((strat) => {
+        const catItem = STRATEGY_CATALOG.find((c) => c.type === strat.type);
+        const entryRatio = catItem ? catItem.entryRatio : strat.entry / sample.entry;
+        const stopRatio = catItem ? catItem.stopRatio : strat.stop / sample.entry;
+        const targetRatio = catItem ? catItem.targetRatio : strat.target / sample.entry;
+        strat.entry = +(basePrice * entryRatio).toFixed(2);
+        strat.stop = +(basePrice * stopRatio).toFixed(2);
+        strat.target = +(basePrice * targetRatio).toFixed(2);
+      });
+    }
+  }
+  renderStrategyChips();
+}
+
+function renderStrategyChips() {
+  const container = $("strategyChipsWrap");
+  const countBadge = $("strategyLayerCount");
+  if (!container) return;
+
+  if (countBadge) {
+    countBadge.textContent = activeStrategyOverlays.length + " 种叠加";
+  }
+
+  if (activeStrategyOverlays.length === 0) {
+    container.innerHTML = '<span class="muted" style="font-size:11px; padding:4px 0;">当前未叠加任何策略图层，点击上方「+ 叠加策略」选择选股或复盘策略</span>';
+    return;
+  }
+
+  container.innerHTML = "";
+  activeStrategyOverlays.forEach((strat) => {
+    const chip = document.createElement("span");
+    chip.className = "strat-chip";
+    chip.style.borderLeft = `3px solid ${strat.color}`;
+    const isSelect = strat.category === "选股";
+    chip.innerHTML = `
+      <span class="strat-chip-icon">${strat.icon || "📌"}</span>
+      <span class="strat-cat-tag ${isSelect ? "cat-select" : "cat-review"}">${strat.category}</span>
+      <span class="strat-chip-name">${strat.name}</span>
+      <span class="strat-chip-levels">买:¥${strat.entry} 止:¥${strat.stop} 盈:¥${strat.target}</span>
+      <button class="strat-chip-del" data-id="${strat.id}" title="从图表中删除此策略图层">×</button>
+    `;
+
+    const delBtn = chip.querySelector(".strat-chip-del");
+    if (delBtn) {
+      delBtn.onclick = (e) => {
+        e.stopPropagation();
+        removeStrategyOverlay(strat.id);
+      };
+    }
+    container.appendChild(chip);
+  });
+}
+
+function removeStrategyOverlay(id) {
+  const removed = activeStrategyOverlays.find((s) => s.id === id);
+  activeStrategyOverlays = activeStrategyOverlays.filter((s) => s.id !== id);
+  renderStrategyChips();
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  if (removed && typeof notice === "function") {
+    notice("已从图表中删除「" + removed.name + "」策略图层");
+  }
+}
+
+function clearAllStrategyOverlays() {
+  activeStrategyOverlays = [];
+  renderStrategyChips();
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  if (typeof notice === "function") {
+    notice("已清空图表上的所有策略图层");
+  }
+}
+
+function resetStrategyOverlays() {
+  const prices = demoCandles(activeLiveSymbol, currentLivePeriod);
+  const basePrice = prices[prices.length - 1].close;
+  activeStrategyOverlays = createDefaultStrategyOverlays(basePrice);
+  renderStrategyChips();
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  if (typeof notice === "function") {
+    notice("已恢复默认选股与复盘策略图层");
+  }
+}
+
+function addStrategyOverlayFromPreset(item, basePrice) {
+  const id = "strat_" + item.type + "_" + Date.now();
+  const newStrat = {
+    id,
+    type: item.type,
+    name: item.name,
+    category: item.category,
+    icon: item.icon,
+    color: item.color,
+    entry: +(basePrice * item.entryRatio).toFixed(2),
+    stop: +(basePrice * item.stopRatio).toFixed(2),
+    target: +(basePrice * item.targetRatio).toFixed(2),
+    signalOffset: item.signalOffset,
+    isT1: item.isT1 || false,
+    desc: item.desc,
+  };
+  activeStrategyOverlays.push(newStrat);
+  renderStrategyChips();
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  if (typeof notice === "function") {
+    notice("已在图表中叠加「" + item.name + "」");
+  }
+}
+
+function addCurrentPlanAsOverlay() {
+  const entry = parseFloat($("planEntryHighInput")?.value || "0");
+  const stop = parseFloat($("planStopLossInput")?.value || "0");
+  const target = parseFloat($("planTakeProfitInput")?.value || "0");
+  if (!(entry > 0 && stop > 0)) {
+    alert("请先填写有效的买入区间上限和计划止损价。");
+    return;
+  }
+  const colors = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4"];
+  const color = colors[activeStrategyOverlays.length % colors.length];
+  activeStrategyOverlays.push({
+    id: "strat_plan_" + Date.now(),
+    type: "custom_plan",
+    name: "定仓计划 #" + (activeStrategyOverlays.length + 1),
+    category: "选股",
+    icon: "📋",
+    color,
+    entry,
+    stop,
+    target: target > 0 ? target : +(entry * 1.08).toFixed(2),
+    signalOffset: 0,
+    isT1: false,
+    desc: "人工风控定仓计划",
+  });
+  renderStrategyChips();
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  if (typeof notice === "function") {
+    notice("已将当前风控计划作为新策略图层叠加到图表中");
+  }
+}
+
+function addOrUpdatePlannerStrategy(draft) {
+  const existingIdx = activeStrategyOverlays.findIndex((s) => s.type === "ai_planner");
+  const strat = {
+    id: "strat_ai_planner_" + Date.now(),
+    type: "ai_planner",
+    name: "AI规划师 [" + (draft.role || "Planner") + "]",
+    category: "选股",
+    icon: "🤖",
+    color: "#ec4899",
+    entry: draft.entry_high,
+    stop: draft.stop_loss,
+    target: draft.take_profits?.[0]?.target_price || +(draft.entry_high * 1.08).toFixed(2),
+    signalOffset: -1,
+    isT1: false,
+    desc: draft.thesis || "AI 盘前交易计划",
+  };
+  if (existingIdx >= 0) {
+    activeStrategyOverlays[existingIdx] = strat;
+  } else {
+    activeStrategyOverlays.push(strat);
+  }
+  renderStrategyChips();
+}
+
+function initStrategyModal() {
+  const selectGrid = $("presetSelectGrid");
+  const reviewGrid = $("presetReviewGrid");
+  if (!selectGrid || !reviewGrid) return;
+
+  selectGrid.innerHTML = "";
+  reviewGrid.innerHTML = "";
+
+  STRATEGY_CATALOG.forEach((item) => {
+    const card = document.createElement("div");
+    card.className = "strat-pick-item";
+    card.innerHTML = `
+      <span class="strat-pick-icon">${item.icon}</span>
+      <div class="strat-pick-info">
+        <div class="strat-pick-name">${item.name}</div>
+        <div class="strat-pick-desc">${item.desc}</div>
+      </div>
+    `;
+    card.onclick = () => {
+      const prices = demoCandles(activeLiveSymbol, currentLivePeriod);
+      const basePrice = prices[prices.length - 1].close;
+      addStrategyOverlayFromPreset(item, basePrice);
+      if ($("addStrategyModal")) $("addStrategyModal").hidden = true;
+    };
+
+    if (item.category === "选股") {
+      selectGrid.appendChild(card);
+    } else {
+      reviewGrid.appendChild(card);
+    }
+  });
+
+  const modal = $("addStrategyModal");
+  if (modal) {
+    modal.onclick = (e) => {
+      if (e.target === modal) modal.hidden = true;
+    };
+  }
+}
+
 function renderLiveChart(sym, period) {
   const canvas = $("liveChartCanvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
   const parentW = canvas.parentElement.clientWidth || 540;
-  const parentH = 360;
+  const parentH = 370;
   canvas.width = parentW * dpr;
   canvas.height = parentH * dpr;
   canvas.style.width = parentW + "px";
@@ -1217,24 +1619,34 @@ function renderLiveChart(sym, period) {
     $("chartCurrentPrice").textContent = fmt(latest.close) + " 元";
   }
 
-  // Read or auto-calibrate plan parameters
-  let entryP = parseFloat($("planEntryHighInput")?.value || "0");
-  let stopP = parseFloat($("planStopLossInput")?.value || "0");
-  let targetP = parseFloat($("planTakeProfitInput")?.value || "0");
+  // Ensure strategy overlays exist and match the current stock scale
+  ensureStrategyOverlaysForStock(sym, latest.close);
 
-  // Calibrate inputs to current stock price scale if uninitialized or from previous stock
-  if (!(entryP > 0) || Math.abs(entryP - latest.close) / latest.close > 0.45) {
-    entryP = +(latest.close * 0.995).toFixed(2);
-    stopP = +(latest.close * 0.955).toFixed(2);
-    targetP = +(latest.close * 1.075).toFixed(2);
-    if ($("planEntryHighInput")) $("planEntryHighInput").value = entryP;
-    if ($("planStopLossInput")) $("planStopLossInput").value = stopP;
-    if ($("planTakeProfitInput")) $("planTakeProfitInput").value = targetP;
+  // Sync inputs with first active strategy if available
+  const firstStrat = activeStrategyOverlays[0];
+  if (firstStrat) {
+    if (
+      $("planEntryHighInput") &&
+      (!$("planEntryHighInput").value ||
+        Math.abs($("planEntryHighInput").value - latest.close) / latest.close > 0.4)
+    ) {
+      $("planEntryHighInput").value = firstStrat.entry;
+    }
+    if (
+      $("planStopLossInput") &&
+      (!$("planStopLossInput").value ||
+        Math.abs($("planStopLossInput").value - latest.close) / latest.close > 0.4)
+    ) {
+      $("planStopLossInput").value = firstStrat.stop;
+    }
+    if (
+      $("planTakeProfitInput") &&
+      (!$("planTakeProfitInput").value ||
+        Math.abs($("planTakeProfitInput").value - latest.close) / latest.close > 0.4)
+    ) {
+      $("planTakeProfitInput").value = firstStrat.target;
+    }
   }
-
-  // T+1 Recommendation targets & defense
-  const t1Target = +(targetP > 0 ? targetP : latest.close * 1.045).toFixed(2);
-  const t1Defense = +(stopP > 0 ? Math.max(stopP, latest.close * 0.97) : latest.close * 0.96).toFixed(2);
 
   // Calculate Moving Averages
   const ma5 = [];
@@ -1253,50 +1665,68 @@ function renderLiveChart(sym, period) {
   const latestMa20 = ma20.length > 0 ? ma20[ma20.length - 1].val : latest.close;
   const isBull = latestMa5 >= latestMa20 && latest.close >= latestMa5;
 
-  // T+1 Action Directives
-  let t1Action = "持股待涨";
-  let t1Sub = "多头结构完好 · 关注放量突破";
-  let t1Color = "#10b981";
-  const pctGain = ((latest.close - entryP) / entryP) * 100;
+  // Find T+1 strategy or primary exit strategy if any
+  const t1Strat =
+    activeStrategyOverlays.find((s) => s.isT1) ||
+    activeStrategyOverlays.find((s) => s.category === "复盘");
+  const t1Target = t1Strat ? t1Strat.target : +(latest.close * 1.045).toFixed(2);
+  const t1Defense = t1Strat ? t1Strat.stop : +(latest.close * 0.965).toFixed(2);
+  const hasT1Zone = !!t1Strat;
 
-  if (latest.close >= t1Target || pctGain >= 4.5) {
-    t1Action = "冲高止盈";
-    t1Sub = "达到目标位 · 次日分批减仓锁定利润";
-    t1Color = "#f59e0b";
-  } else if (latest.close < stopP) {
-    t1Action = "破位防守";
-    t1Sub = "跌破止损位 · 次日竞价保护性撤离";
-    t1Color = "#ef4444";
-  } else if (isBull) {
-    t1Action = "持股待涨";
-    t1Sub = "站稳MA5均线 · 次日上看目标 " + t1Target;
-    t1Color = "#10b981";
-  } else {
-    t1Action = "回踩观望";
-    t1Sub = "暂居均线下方 · 严守防守位 " + t1Defense;
-    t1Color = "#6366f1";
+  // Check Strategy Confluence (共振)
+  const confluentStrats = [];
+  for (let i = 0; i < activeStrategyOverlays.length; i++) {
+    for (let j = i + 1; j < activeStrategyOverlays.length; j++) {
+      const a = activeStrategyOverlays[i];
+      const b = activeStrategyOverlays[j];
+      if (Math.abs(a.entry - b.entry) / a.entry < 0.02) {
+        if (!confluentStrats.includes(a)) confluentStrats.push(a);
+        if (!confluentStrats.includes(b)) confluentStrats.push(b);
+      }
+    }
   }
 
   // Update DOM lifecycle strip & indicators legend
   if ($("cyclePreText")) {
-    $("cyclePreText").textContent = "上限 ¥" + fmt(entryP) + " · 止损 ¥" + fmt(stopP);
+    const selCount = activeStrategyOverlays.filter((s) => s.category === "选股").length;
+    $("cyclePreText").textContent =
+      selCount > 0 ? `${selCount} 种选股策略已叠加` : "无选股策略叠加";
   }
   if ($("cycleIntraText")) {
-    $("cycleIntraText").textContent = "现价 ¥" + fmt(latest.close) + " · " + (isBull ? "MA5多头" : "震荡回调");
+    $("cycleIntraText").textContent =
+      "现价 ¥" + fmt(latest.close) + " · " + (isBull ? "MA5多头" : "震荡回调");
   }
   if ($("cyclePostText")) {
-    const dev = ((latest.close - entryP) / entryP) * 100;
-    $("cyclePostText").textContent = "收盘 ¥" + fmt(latest.close) + " · " + (dev >= 0 ? "达标 +" : "偏离 ") + dev.toFixed(1) + "%";
+    const revCount = activeStrategyOverlays.filter((s) => s.category === "复盘").length;
+    $("cyclePostText").textContent =
+      revCount > 0
+        ? `收盘 ¥${fmt(latest.close)} · ${revCount} 种复盘基准`
+        : `收盘 ¥${fmt(latest.close)}`;
   }
   if ($("cycleT1Text")) {
-    $("cycleT1Text").textContent = t1Action + " · 目标 ¥" + fmt(t1Target) + " · 防守 ¥" + fmt(t1Defense);
+    $("cycleT1Text").textContent = hasT1Zone
+      ? `${t1Strat.name}: 目标 ¥${fmt(t1Target)}`
+      : "未叠加 T+1 策略";
   }
   if ($("indMa5")) $("indMa5").textContent = latestMa5.toFixed(2);
   if ($("indMa20")) $("indMa20").textContent = latestMa20.toFixed(2);
-  if ($("planEntryLvl")) $("planEntryLvl").textContent = fmt(entryP);
-  if ($("planSlLvl")) $("planSlLvl").textContent = fmt(stopP);
-  if ($("planTpLvl")) $("planTpLvl").textContent = fmt(targetP);
-  if ($("planT1Lvl")) $("planT1Lvl").textContent = "¥" + fmt(t1Target) + " (防守 ¥" + fmt(t1Defense) + ")";
+  if ($("planEntryLvl")) $("planEntryLvl").textContent = firstStrat ? fmt(firstStrat.entry) : "—";
+  if ($("planSlLvl")) $("planSlLvl").textContent = firstStrat ? fmt(firstStrat.stop) : "—";
+  if ($("planTpLvl")) $("planTpLvl").textContent = firstStrat ? fmt(firstStrat.target) : "—";
+  if ($("planT1Lvl"))
+    $("planT1Lvl").textContent = hasT1Zone
+      ? `¥${fmt(t1Target)} (防守 ¥${fmt(t1Defense)})`
+      : "—";
+
+  if ($("confluenceLvl")) {
+    if (confluentStrats.length >= 2) {
+      const cMin = Math.min(...confluentStrats.map((s) => s.entry));
+      const cMax = Math.max(...confluentStrats.map((s) => s.entry));
+      $("confluenceLvl").textContent = `${confluentStrats.length}个策略重合于 ¥${cMin.toFixed(2)}~¥${cMax.toFixed(2)}`;
+    } else {
+      $("confluenceLvl").textContent = "各策略独立运行 (暂无显著重叠)";
+    }
+  }
 
   // Layout boundaries
   const t1ZoneW = Math.max(145, Math.min(185, Math.floor(w * 0.28)));
@@ -1310,11 +1740,16 @@ function renderLiveChart(sym, period) {
   const allPrices = [
     ...prices.map((p) => p.low),
     ...prices.map((p) => p.high),
-    entryP,
-    stopP,
-    t1Target,
-    t1Defense,
   ];
+  activeStrategyOverlays.forEach((s) => {
+    if (s.entry > 0) allPrices.push(s.entry);
+    if (s.stop > 0) allPrices.push(s.stop);
+    if (s.target > 0) allPrices.push(s.target);
+  });
+  if (hasT1Zone) {
+    allPrices.push(t1Target, t1Defense);
+  }
+
   const minP = Math.min(...allPrices) * 0.992;
   const maxP = Math.max(...allPrices) * 1.008;
   const range = maxP - minP || 1;
@@ -1332,8 +1767,7 @@ function renderLiveChart(sym, period) {
     ctx.closePath();
   };
 
-  // 1. BACKGROUND & ZONES
-  // Main Chart Grid lines
+  // 1. BACKGROUND & GRID
   ctx.strokeStyle = "#f1f5f9";
   ctx.lineWidth = 1;
   for (let step = 0; step <= 4; step++) {
@@ -1367,10 +1801,9 @@ function renderLiveChart(sym, period) {
   ctx.setLineDash([]);
 
   // Top Zone Headers on Canvas
-  // Main Header
   ctx.fillStyle = "#475569";
   ctx.font = "bold 10px sans-serif";
-  ctx.fillText("🌅 盘前规划  ·  ⚡ 盘中监控  ·  🌙 今日收盘", chartLeft, 18);
+  ctx.fillText("📊 选股与复盘多策略同图叠加  ·  共振分析", chartLeft, 18);
 
   // T+1 Zone Top Header Pill
   ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
@@ -1380,63 +1813,37 @@ function renderLiveChart(sym, period) {
   ctx.stroke();
   ctx.fillStyle = "#0f172a";
   ctx.font = "bold 10px sans-serif";
-  ctx.fillText("🔮 T+1 次日推荐区", t1StartX + 12, 22);
+  ctx.fillText("🔮 T+1 / 次日策略区", t1StartX + 12, 22);
 
-  // Bottom Timeline label in T+1 zone
   ctx.fillStyle = "#64748b";
   ctx.font = "9px sans-serif";
   ctx.fillText("次日 (T+1) 交易窗口", t1StartX + 12, h - 12);
 
-  // 2. STAGE 1: 🌅 盘前规划 (Pre-Market Overlays)
-  // Shaded planned corridor between entry and stop loss
-  if (entryP > stopP) {
-    const topY = getY(entryP);
-    const botY = getY(stopP);
-    ctx.fillStyle = "rgba(99, 102, 241, 0.04)";
-    ctx.fillRect(chartLeft, topY, mainW - 4, botY - topY);
+  // 2. CONFLUENCE HIGHLIGHT ZONE (若存在多策略买点共振)
+  if (confluentStrats.length >= 2) {
+    const cMin = Math.min(...confluentStrats.map((s) => s.entry));
+    const cMax = Math.max(...confluentStrats.map((s) => s.entry));
+    const topY = getY(cMax);
+    const botY = getY(cMin);
+    ctx.fillStyle = "rgba(245, 158, 11, 0.07)";
+    ctx.fillRect(chartLeft, topY, mainW - 4, Math.max(8, botY - topY));
+
+    ctx.strokeStyle = "rgba(245, 158, 11, 0.5)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 2]);
+    ctx.strokeRect(chartLeft, topY, mainW - 4, Math.max(8, botY - topY));
+    ctx.setLineDash([]);
+
+    ctx.fillStyle = "#d97706";
+    ctx.font = "bold 9px sans-serif";
+    ctx.fillText(
+      `🎯 ${confluentStrats.length}策略共振买区 (¥${cMin.toFixed(2)}~¥${cMax.toFixed(2)})`,
+      chartLeft + 6,
+      topY - 3
+    );
   }
 
-  // Entry Upper Line
-  const entryY = getY(entryP);
-  ctx.strokeStyle = "#6366f1";
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(chartLeft, entryY);
-  ctx.lineTo(t1StartX - 4, entryY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  // Entry Tag
-  ctx.fillStyle = "rgba(238, 242, 255, 0.95)";
-  roundRect(chartLeft + 4, entryY - 14, 108, 14, 3);
-  ctx.fill();
-  ctx.strokeStyle = "#c7d2fe";
-  ctx.stroke();
-  ctx.fillStyle = "#4338ca";
-  ctx.font = "9.5px sans-serif";
-  ctx.fillText("🌅 盘前上限: ¥" + entryP.toFixed(2), chartLeft + 8, entryY - 3);
-
-  // Stop Loss Line
-  const stopY = getY(stopP);
-  ctx.strokeStyle = "#ef4444";
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 4]);
-  ctx.beginPath();
-  ctx.moveTo(chartLeft, stopY);
-  ctx.lineTo(t1StartX - 4, stopY);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  // Stop Loss Tag
-  ctx.fillStyle = "rgba(254, 242, 242, 0.95)";
-  roundRect(chartLeft + 4, stopY + 2, 108, 14, 3);
-  ctx.fill();
-  ctx.strokeStyle = "#fecaca";
-  ctx.stroke();
-  ctx.fillStyle = "#b91c1c";
-  ctx.font = "9.5px sans-serif";
-  ctx.fillText("🌅 计划止损: ¥" + stopP.toFixed(2), chartLeft + 8, stopY + 13);
-
-  // 3. STAGE 2: ⚡ 盘中监控 (Intraday Candlesticks, MA, & Volume)
+  // 3. CANDLESTICKS & VOLUME
   const maxVol = Math.max(...prices.map((p) => p.volume)) || 1;
   const candleStep = (mainW - 12) / count;
   const candleW = Math.max(3, Math.min(12, candleStep - 2.5));
@@ -1503,21 +1910,19 @@ function renderLiveChart(sym, period) {
     ctx.stroke();
   }
 
-  // Intraday Pulse Dot & Tag on latest candle
+  // Live price pulse dot & label
   if (latestCandleX > 0) {
-    // Outer pulse ring
     ctx.strokeStyle = "rgba(239, 68, 68, 0.35)";
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(latestCandleX, latestCandleCloseY, 6, 0, Math.PI * 2);
     ctx.stroke();
-    // Inner dot
+
     ctx.fillStyle = "#ef4444";
     ctx.beginPath();
     ctx.arc(latestCandleX, latestCandleCloseY, 3, 0, Math.PI * 2);
     ctx.fill();
 
-    // Intraday Live Price Tag
     ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
     roundRect(latestCandleX - 44, latestCandleCloseY - 22, 88, 16, 3);
     ctx.fill();
@@ -1528,41 +1933,109 @@ function renderLiveChart(sym, period) {
     ctx.textAlign = "left";
   }
 
-  // 4. STAGE 3: 🌙 盘后复盘 (Post-Market Review & Close Benchmark)
-  if (latestCandleX > 0) {
-    // Vertical settlement dotted line down to volume
-    ctx.strokeStyle = "rgba(100, 116, 139, 0.4)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([2, 3]);
-    ctx.beginPath();
-    ctx.moveTo(latestCandleX, latestCandleCloseY + 8);
-    ctx.lineTo(latestCandleX, h - 35);
-    ctx.stroke();
-    ctx.setLineDash([]);
+  // 4. DRAW ALL ACTIVE STRATEGY OVERLAYS (同一图中叠加所有选股与复盘策略)
+  if (activeStrategyOverlays.length === 0) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "12px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(
+      "已清空所有策略叠加 · 可点击上方「+ 叠加策略」选择选股或复盘策略",
+      chartLeft + mainW / 2,
+      h / 2
+    );
+    ctx.textAlign = "left";
+  } else {
+    activeStrategyOverlays.forEach((strat, stratIdx) => {
+      const color = strat.color || "#6366f1";
 
-    // Benchmark line across from today's candle to T+1 boundary
-    ctx.strokeStyle = "#8b5cf6";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(latestCandleX + 6, latestCandleCloseY);
-    ctx.lineTo(t1StartX - 2, latestCandleCloseY);
-    ctx.stroke();
-    ctx.setLineDash([]);
+      // Entry / Trigger Line
+      if (strat.entry > 0) {
+        const ey = getY(strat.entry);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(chartLeft, ey);
+        ctx.lineTo(t1StartX - 4, ey);
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-    // Post-market close tag
-    ctx.fillStyle = "#7c3aed";
-    ctx.font = "9px sans-serif";
-    ctx.fillText("🌙 今日收盘基准 ¥" + latest.close.toFixed(2), latestCandleX - 35, h - 38);
+        // Staggered tag on line
+        const tagX = chartLeft + 4 + (stratIdx % 4) * 115;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+        roundRect(tagX, ey - 14, 110, 14, 3);
+        ctx.fill();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = color;
+        ctx.font = "bold 9px sans-serif";
+        ctx.fillText(
+          `[${strat.category}] ${strat.name.slice(0, 4)}: ¥${strat.entry.toFixed(2)}`,
+          tagX + 4,
+          ey - 3
+        );
+      }
+
+      // Stop Line
+      if (strat.stop > 0) {
+        const sy = getY(strat.stop);
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.75)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(chartLeft, sy);
+        ctx.lineTo(t1StartX - 4, sy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Target Line
+      if (strat.target > 0) {
+        const ty = getY(strat.target);
+        ctx.strokeStyle = "rgba(16, 185, 129, 0.75)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 4]);
+        ctx.beginPath();
+        ctx.moveTo(chartLeft, ty);
+        ctx.lineTo(t1StartX - 4, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Signal marker on K-Line candle
+      if (strat.signalOffset !== undefined) {
+        const barIdx = Math.max(0, Math.min(count - 1, count - 1 + strat.signalOffset));
+        const candleX =
+          chartLeft + 6 + barIdx * candleStep + (candleStep - candleW) / 2 + candleW / 2;
+        const candleLowY = getY(prices[barIdx].low);
+
+        // Marker pointing up to candle
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(candleX, candleLowY + 3);
+        ctx.lineTo(candleX - 4, candleLowY + 11);
+        ctx.lineTo(candleX + 4, candleLowY + 11);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.font = "8.5px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillStyle = color;
+        ctx.fillText((strat.icon || "▲") + strat.name.slice(0, 4), candleX, candleLowY + 22);
+        ctx.textAlign = "left";
+      }
+    });
   }
 
-  // 5. STAGE 4: 🔮 T+1 策略推荐 (T+1 Strategy & Recommendation Zone)
-  const t1EndX = w - 16;
-  const t1TargetY = getY(t1Target);
-  const t1DefenseY = getY(t1Defense);
+  // 5. T+1 NEXT-DAY PROJECTION & STRATEGY DIRECTIVE (if T+1 active)
+  if (hasT1Zone && latestCandleX > 0) {
+    const t1EndX = w - 16;
+    const t1TargetY = getY(t1Target);
+    const t1DefenseY = getY(t1Defense);
 
-  // T+1 Projection Cone (Polygon from latest candle to target & defense)
-  if (latestCandleX > 0) {
+    // Projection cone
     const coneGrad = ctx.createLinearGradient(latestCandleX, 0, t1EndX, 0);
     coneGrad.addColorStop(0, "rgba(99, 102, 241, 0.12)");
     coneGrad.addColorStop(1, "rgba(16, 185, 129, 0.16)");
@@ -1575,7 +2048,7 @@ function renderLiveChart(sym, period) {
     ctx.closePath();
     ctx.fill();
 
-    // Upper Projection Line (Target)
+    // Upper target line
     ctx.strokeStyle = "#10b981";
     ctx.lineWidth = 1.3;
     ctx.setLineDash([4, 3]);
@@ -1584,7 +2057,7 @@ function renderLiveChart(sym, period) {
     ctx.lineTo(t1EndX, t1TargetY);
     ctx.stroke();
 
-    // Lower Projection Line (Defense)
+    // Lower defense line
     ctx.strokeStyle = "#ef4444";
     ctx.lineWidth = 1.3;
     ctx.setLineDash([4, 3]);
@@ -1593,57 +2066,65 @@ function renderLiveChart(sym, period) {
     ctx.lineTo(t1EndX, t1DefenseY);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    // Target point
+    ctx.fillStyle = "#10b981";
+    ctx.beginPath();
+    ctx.arc(t1EndX, t1TargetY, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#047857";
+    ctx.font = "bold 9.5px sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("🎯 T+1 目标: ¥" + t1Target.toFixed(2), t1EndX - 6, t1TargetY - 3);
+
+    // Defense point
+    ctx.fillStyle = "#ef4444";
+    ctx.beginPath();
+    ctx.arc(t1EndX, t1DefenseY, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#b91c1c";
+    ctx.font = "bold 9.5px sans-serif";
+    ctx.textAlign = "right";
+    ctx.fillText("🛡️ T+1 防守: ¥" + t1Defense.toFixed(2), t1EndX - 6, t1DefenseY + 12);
+    ctx.textAlign = "left";
+
+    // T+1 Recommendation Card
+    const cardW = t1ZoneW - 20;
+    const cardH = 56;
+    const cardX = t1StartX + 10;
+    const cardY = Math.max(
+      topMargin + 6,
+      Math.min(h - bottomMargin - cardH, (t1TargetY + t1DefenseY) / 2 - cardH / 2)
+    );
+
+    ctx.fillStyle = "#1e1b4b";
+    roundRect(cardX, cardY, cardW, cardH, 6);
+    ctx.fill();
+    ctx.strokeStyle = "#10b981";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = "#10b981";
+    ctx.font = "bold 11px sans-serif";
+    ctx.fillText("🔮 T+1: " + (t1Strat ? t1Strat.name : "冲高止盈"), cardX + 8, cardY + 17);
+
+    ctx.fillStyle = "#e2e8f0";
+    ctx.font = "9px sans-serif";
+    ctx.fillText(t1Strat?.desc?.slice(0, 20) || "次日冲高减仓锁定利润", cardX + 8, cardY + 33);
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "8px sans-serif";
+    ctx.fillText("A股T+1规则 · 持仓支持次日离场", cardX + 8, cardY + 47);
+  } else if (!hasT1Zone) {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("未叠加 T+1 / 复盘策略", t1StartX + t1ZoneW / 2, h / 2);
+    ctx.fillText("点击「+ 叠加策略」添加", t1StartX + t1ZoneW / 2, h / 2 + 16);
+    ctx.textAlign = "left";
   }
-
-  // Target point circle & label
-  ctx.fillStyle = "#10b981";
-  ctx.beginPath();
-  ctx.arc(t1EndX, t1TargetY, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#047857";
-  ctx.font = "bold 9.5px sans-serif";
-  ctx.textAlign = "right";
-  ctx.fillText("🎯 T+1 目标: ¥" + t1Target.toFixed(2), t1EndX - 6, t1TargetY - 3);
-
-  // Defense point circle & label
-  ctx.fillStyle = "#ef4444";
-  ctx.beginPath();
-  ctx.arc(t1EndX, t1DefenseY, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.fillStyle = "#b91c1c";
-  ctx.font = "bold 9.5px sans-serif";
-  ctx.textAlign = "right";
-  ctx.fillText("🛡️ T+1 防守: ¥" + t1Defense.toFixed(2), t1EndX - 6, t1DefenseY + 12);
-  ctx.textAlign = "left";
-
-  // Central T+1 Recommendation Card (Pill)
-  const cardW = t1ZoneW - 20;
-  const cardH = 54;
-  const cardX = t1StartX + 10;
-  const cardY = Math.max(topMargin + 6, Math.min(h - bottomMargin - cardH, (t1TargetY + t1DefenseY) / 2 - cardH / 2));
-
-  // Card background
-  ctx.fillStyle = "#1e1b4b"; // Dark Indigo Terminal Card
-  roundRect(cardX, cardY, cardW, cardH, 6);
-  ctx.fill();
-  ctx.strokeStyle = t1Color;
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  // Card Text
-  ctx.fillStyle = t1Color;
-  ctx.font = "bold 11px sans-serif";
-  ctx.fillText("🔮 T+1 推荐: " + t1Action, cardX + 8, cardY + 17);
-
-  ctx.fillStyle = "#e2e8f0";
-  ctx.font = "9.5px sans-serif";
-  ctx.fillText(t1Sub, cardX + 8, cardY + 33);
-
-  ctx.fillStyle = "#94a3b8";
-  ctx.font = "8.5px sans-serif";
-  ctx.fillText("A股T+1规则 · 持仓支持次日离场", cardX + 8, cardY + 46);
 
   ctx.restore();
 }
@@ -1731,6 +2212,7 @@ function applyPlannerDraft(draft) {
   plannerDraft = draft;
   savedDeskPlan = null;
   showPosition(draft.planned_qty, draft.planned_qty * (draft.entry_low + draft.entry_high) / 2, draft.risk_reward_ratio);
+  addOrUpdatePlannerStrategy(draft);
   renderLiveChart(activeLiveSymbol, currentLivePeriod);
   notice(draft.thesis);
 }
@@ -1747,6 +2229,76 @@ async function submitPaperOrder(order) {
 }
 
 function bindLiveDeskEvents() {
+  initStrategyModal();
+
+  if ($("addStrategyOverlayBtn")) {
+    $("addStrategyOverlayBtn").onclick = () => {
+      initStrategyModal();
+      if ($("addStrategyModal")) $("addStrategyModal").hidden = false;
+    };
+  }
+
+  if ($("closeAddStrategyModalBtn")) {
+    $("closeAddStrategyModalBtn").onclick = () => {
+      if ($("addStrategyModal")) $("addStrategyModal").hidden = true;
+    };
+  }
+
+  if ($("clearStrategyOverlaysBtn")) {
+    $("clearStrategyOverlaysBtn").onclick = () => clearAllStrategyOverlays();
+  }
+
+  if ($("resetStrategyOverlaysBtn")) {
+    $("resetStrategyOverlaysBtn").onclick = () => resetStrategyOverlays();
+  }
+
+  if ($("addPlanToChartBtn")) {
+    $("addPlanToChartBtn").onclick = () => addCurrentPlanAsOverlay();
+  }
+
+  if ($("submitCustomStratBtn")) {
+    $("submitCustomStratBtn").onclick = () => {
+      const name = $("customStratName")?.value.trim() || "自定义策略";
+      const cat = $("customStratType")?.value || "选股";
+      const prices = demoCandles(activeLiveSymbol, currentLivePeriod);
+      const basePrice = prices[prices.length - 1].close;
+
+      const userEntry = parseFloat($("customStratEntry")?.value || "0");
+      const userStop = parseFloat($("customStratStop")?.value || "0");
+      const userTarget = parseFloat($("customStratTarget")?.value || "0");
+      const note =
+        $("customStratNote")?.value.trim() ||
+        (cat === "选股" ? "自定义选股条件触发" : "自定义复盘标注");
+
+      const entry = userEntry > 0 ? userEntry : +(basePrice * 0.995).toFixed(2);
+      const stop = userStop > 0 ? userStop : +(basePrice * 0.955).toFixed(2);
+      const target = userTarget > 0 ? userTarget : +(basePrice * 1.075).toFixed(2);
+
+      const colors = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#f43f5e"];
+      const color = colors[activeStrategyOverlays.length % colors.length];
+
+      activeStrategyOverlays.push({
+        id: "strat_custom_" + Date.now(),
+        type: "custom",
+        name,
+        category: cat,
+        icon: cat === "选股" ? "🎯" : "🌙",
+        color,
+        entry,
+        stop,
+        target,
+        signalOffset: 0,
+        isT1: cat === "复盘" || name.includes("T+1"),
+        desc: note,
+      });
+
+      renderStrategyChips();
+      renderLiveChart(activeLiveSymbol, currentLivePeriod);
+      if ($("addStrategyModal")) $("addStrategyModal").hidden = true;
+      notice("已添加自定义策略「" + name + "」到图表");
+    };
+  }
+
   for (const input of document.querySelectorAll(".plan-card input")) {
     input.oninput = () => {
       savedDeskPlan = null;
