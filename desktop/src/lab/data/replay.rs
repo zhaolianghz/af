@@ -53,6 +53,7 @@ impl Frozen {
         json!({"context":ctx,"symbols":self.members,"names":self.dataset["names"],"source":self.dataset["source"],
             "adjust":self.dataset["adjust"],"price_unit":self.dataset["price_unit"],"volume_unit":self.dataset["volume_unit"],
             "as_of":self.calendar[self.last],"filename":self.dataset["filename"],"digest":self.dataset["digest"],
+            "endpoint":self.dataset["endpoint"],"history_tool":self.dataset["history_tool"],
             "calendar":self.dataset["calendar"],"dataset_name":self.dataset["name"],"dataset_version":self.dataset["version"],
             "pool_name":self.pool["name"],"pool_version":self.pool["version"],"strategy_name":self.strategy["name"],
             "strategy_version":self.strategy["version"],"captured_at":self.dataset["created_at"]})

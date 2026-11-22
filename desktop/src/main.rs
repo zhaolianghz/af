@@ -1,5 +1,6 @@
 mod agent;
 mod lab;
+mod mcp_client;
 mod model;
 mod source;
 mod store;
@@ -30,6 +31,35 @@ struct Request {
     body: Option<Value>,
 }
 
+fn mcp_command(dir: &Path, store: &Store, req: &Request) -> Result<Value> {
+    let body = req.body.as_ref().unwrap_or(&Value::Null);
+    if req.action == "mcpDiscover" && body["publicPreset"] == true {
+        return source::official_public_catalog();
+    }
+    let expected = req
+        .config
+        .as_ref()
+        .context("请重新载入已保存的 MCP 行情设置")?;
+    let cfg = store
+        .checked_config(Some(expected))?
+        .context("请先在行情与调度保存 MCP 行情源")?;
+    cfg.mcp_url().context("已保存的行情源未使用 MCP")?;
+    if req.action == "mcpDiscover" {
+        return source::Source::for_discovery(&cfg)?.mcp_catalog();
+    }
+    let src = source::Source::new(&cfg)?;
+    match req.action.as_str() {
+        "mcpSnapshot" => src.mcp_snapshot(),
+        "mcpCall" => {
+            let tool = body["tool"].as_str().context("请选择已发现的 MCP 工具")?;
+            let result = src.mcp_call(tool, &body["arguments"])?;
+            Ok(json!({"tool":tool,"result":result}))
+        }
+        "mcpStudy" => lab::capture_mcp_study(dir, &cfg, &src, Utc::now()),
+        _ => bail!("未知 MCP 操作"),
+    }
+}
+
 fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
     if req.action == "lab" {
         let result = lab::call(dir, req.body.as_ref().context("缺少研究指令")?);
@@ -47,6 +77,13 @@ fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
         !offline || req.action == "state",
         "本次窗口以离线模式启动。在线行情设置在常规启动时可用。"
     );
+    if matches!(
+        req.action.as_str(),
+        "mcpDiscover" | "mcpSnapshot" | "mcpCall" | "mcpStudy"
+    ) {
+        let result = mcp_command(dir, &store, &req)?;
+        return Ok(json!({"action":req.action,"mcp":result}));
+    }
     let notice = match req.action.as_str() {
         "state" => String::new(),
         "save" => {
@@ -57,7 +94,9 @@ fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
             "设置已保存".into()
         }
         "test" => {
-            let cfg = store.config()?.context("请先保存行情源")?;
+            let cfg = store
+                .checked_config(req.config.as_ref())?
+                .context("请先保存行情源")?;
             let now = Utc::now();
             let src = source::Source::new(&cfg)?;
             let days = window(
@@ -78,7 +117,7 @@ fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
                 result.suspended.len()
             )
         }
-        "tick" => store.tick(Utc::now())?,
+        "tick" => store.tick_for(Utc::now(), req.config.as_ref())?,
         "enable" | "disable" => {
             if req.action == "enable" && store.config()?.is_none() {
                 bail!("请先保存行情源");

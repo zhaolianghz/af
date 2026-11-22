@@ -1,11 +1,27 @@
 const $ = (id) => document.getElementById(id);
 const sources = {
-  hithink: "同花顺",
+  hithink: "同花顺 API",
+  hithink_mcp: "同花顺 MCP",
+  mcp: "自定义行情 MCP",
   http: "自定义 HTTP",
   cli: "本机 CLI",
   sample: "合成示例",
   import: "本地导入",
 };
+const officialMcpAddress = "https://fuyao.aicubes.cn/mcp/a-share";
+const publicMcpScope = "hithink-public-catalog";
+const mcpProgress = {
+  mcpDiscover: "正在读取行情源的工具列表…",
+  mcpSnapshot: "正在查询已保存股票池的最新快照…",
+  mcpCall: "正在调用所选工具…",
+  mcpStudy: "正在读取交易日历和日线，准备本地研究项目…",
+};
+let marketCatalog = null,
+  displayedMcpScope = "",
+  requestedMcpScope = "",
+  settingsEdited = false,
+  offlineWindow = false;
+const addressDrafts = new Map();
 const adjustments = { none: "不复权", forward: "前复权", backward: "后复权" };
 const fmt = (v, digits = 2) =>
   Number.isFinite(v)
@@ -83,43 +99,288 @@ function notice(text, error = false) {
   $("feedback").className = error ? "error" : "";
   $("feedback").textContent = text;
 }
-function request(action, extra = {}) {
-  if (pending) return;
+function marketSourceLabel(kind, address) {
+  const name = sources[kind] ?? kind;
+  return kind === "mcp" && address ? name + " · " + address : name;
+}
+function isMcpSource(kind) {
+  return kind === "hithink_mcp" || kind === "mcp";
+}
+function formConfig() {
+  const kind = $("kind").value;
+  return {
+    kind,
+    ...(kind === "mcp" ? { mcp_auth: $("mcpAuth").value } : {}),
+    address: $("address").value.trim(),
+    symbols: $("symbols").value.split(/[\s,，、]+/).filter(Boolean),
+    adjust: $("adjust").value,
+    time: $("time").value + ":00",
+  };
+}
+function mcpScope(cfg) {
+  if (!cfg || !isMcpSource(cfg.kind)) return "";
+  const symbols = [...new Set(cfg.symbols.map((s) => s.toUpperCase()))].sort();
+  return JSON.stringify([
+    cfg.kind, cfg.kind === "mcp" ? cfg.address : officialMcpAddress,
+    cfg.kind === "mcp" ? (cfg.mcp_auth ?? "x_api_key") : "x_api_key",
+    symbols, cfg.adjust, cfg.time,
+  ]);
+}
+function savedMcpScope() {
+  return view?.configured ? mcpScope(view.config) : "";
+}
+function selectedMcpScope() {
+  const kind = $("kind").value;
+  if (!view || !isMcpSource(kind)) return "";
+  const saved = savedMcpScope();
+  if (saved && !$("key").value && saved === mcpScope(formConfig())) return saved;
+  return kind === "hithink_mcp" ? publicMcpScope : "";
+}
+function mcpStatus(message, error = false) {
+  $("mcpStatus").textContent = message;
+  $("mcpStatus").className = error ? "inlineError" : "";
+  if (error && (page !== "settings" || $("mcpPanel").hidden || $("mcpStatus").hidden))
+    notice(message, true);
+}
+function updateMcpPanel() {
+  const scope = selectedMcpScope();
+  if (scope !== displayedMcpScope) {
+    displayedMcpScope = scope;
+    clearMcpResults();
+  }
+  const show = isMcpSource($("kind").value);
+  $("mcpPanel").hidden = !show;
+  $("mcpSetup").hidden = !show;
+  const publicCatalog = scope === publicMcpScope;
+  const ready = Boolean(scope) && !publicCatalog;
+  const busy = Boolean(pending) || offlineWindow;
+  $("test").disabled = busy || (show && !ready);
+  if (!show) return;
+  const caps = marketCatalog?.capabilities;
+  $("mcpScope").textContent = ready
+    ? "已保存 · " + marketSourceLabel(view.config.kind, view.config.address) +
+      " · " + view.config.symbols.length + " 只股票 · " + adjustments[view.config.adjust]
+    : publicCatalog
+      ? "同花顺公开目录 · 无需密钥即可查看工具和参数。保存设置后，行情查询使用账户的相应权限。"
+      : "保存当前行情源和股票池后，可使用下方工具。";
+  $("mcpResults").hidden = !scope;
+  $("mcpStatus").hidden = !scope;
+  $("mcpInvocation").hidden = !ready;
+  $("mcpDiscover").disabled = busy || !scope;
+  $("mcpSnapshot").disabled = busy || !ready || caps?.snapshot === false;
+  $("mcpStudy").disabled = busy || !ready || caps?.calendar === false || caps?.history === false;
+  $("mcpCall").disabled = busy || !ready || !$("mcpTool").value;
+  $("mcpTool").disabled = pending === "mcpCall";
+}
+function setPending(action) {
   pending = action;
   for (const id of ["run", "test", "save", "saveRun", "agent"])
-    $(id).disabled = true;
-  notice(
-    action === "tick" ? "正在读取交易日历与日线，计算筛选结果…" : "正在处理…",
-  );
+    $(id).disabled = Boolean(action);
+  $("form").querySelector("fieldset").disabled = offlineWindow || action === "save";
+  updateMcpPanel();
+}
+function request(action, extra = {}) {
+  if (pending) return;
+  if (mcpProgress[action]) {
+    const scope = selectedMcpScope();
+    if (!scope || $(action).disabled || offlineWindow) return;
+    if (scope === publicMcpScope) {
+      if (action !== "mcpDiscover") return;
+      extra = { body: { publicPreset: true } };
+    } else {
+      extra = { ...extra, config: view.config };
+    }
+    requestedMcpScope = scope;
+    notice("");
+    if (action === "mcpCall") {
+      $("mcpOutput").textContent = "";
+      $("mcpOutput").hidden = true;
+    }
+    mcpStatus(scope === publicMcpScope ? "正在读取同花顺公开工具目录…" : mcpProgress[action]);
+  } else {
+    if ((action === "test" || action === "tick") && view?.configured)
+      extra = { ...extra, config: view.config };
+    notice(action === "tick" ? "正在读取交易日历与日线，计算筛选结果…" : "正在处理…");
+  }
+  setPending(action);
   post(action, extra);
 }
 function fields() {
   const k = $("kind").value;
+  const officialMcp = k === "hithink_mcp";
   $("addrRow").hidden = k === "hithink";
   $("keyRow").hidden = k === "cli";
+  $("test").textContent = isMcpSource(k) ? "测试盘后筛选数据" : "测试已保存的行情源";
+  $("address").readOnly = officialMcp;
+  $("address").type = k === "mcp" ? "url" : "text";
+  $("address").required = k === "mcp";
+  if (officialMcp) $("address").value = officialMcpAddress;
   $("addrLabel").textContent =
-    k === "cli" ? "适配器可执行文件的绝对路径" : "兼容行情协议的 HTTP 地址";
+    isMcpSource(k) ? "MCP 服务地址" :
+      k === "cli" ? "适配器可执行文件的绝对路径" : "兼容行情协议的 HTTP 地址";
+  $("mcpAddressHint").hidden = k !== "mcp";
+  $("mcpAuthRow").hidden = k !== "mcp";
+  $("keyLabel").textContent = k === "mcp" && $("mcpAuth").value === "bearer"
+    ? "Bearer Token" : "API Key";
+  $("keyHint").textContent = officialMcp || k === "hithink"
+    ? "同花顺 API 与官方 MCP 共用同一把 API Key，留空沿用已保存的密钥。"
+    : k === "mcp"
+      ? "留空沿用此地址和发送方式的已保存凭据。公开服务可不填。"
+      : "密钥按服务地址保存在 macOS 钥匙串中。";
+  updateMcpPanel();
 }
 $("kind").onchange = () => {
-  $("address").value = "";
+  const kind = $("kind").value;
+  $("address").value = addressDrafts.get(kind) ??
+    (kind === view?.config.kind ? view.config.address : "");
+  $("key").value = "";
+  settingsEdited = true;
+  fields();
+};
+$("mcpAuth").onchange = () => {
+  settingsEdited = true;
   $("key").value = "";
   fields();
 };
+$("form").addEventListener("input", (e) => {
+  settingsEdited = true;
+  if (mcpProgress[pending] && pending !== "mcpStudy" && ["kind", "address", "mcpAuth"].includes(e.target.id))
+    requestedMcpScope = null;
+  if (e.target === $("address")) {
+    addressDrafts.set($("kind").value, $("address").value);
+    $("key").value = "";
+  }
+  updateMcpPanel();
+});
 $("form").onsubmit = (e) => {
   e.preventDefault();
+  if (pending) return;
   runAfterSave = e.submitter?.id === "saveRun";
-  request("save", {
-    config: {
-      kind: $("kind").value,
-      address: $("address").value,
-      symbols: $("symbols")
-        .value.split(/[\s,，、]+/)
-        .filter(Boolean),
-      adjust: $("adjust").value,
-      time: $("time").value + ":00",
-    },
-    key: $("key").value,
-  });
+  request("save", { config: formConfig(), key: $("key").value });
+};
+function selectMcpTool(resetArguments) {
+  const tool = marketCatalog?.tools.find((item) => item.name === $("mcpTool").value);
+  $("mcpToolDescription").textContent = tool?.description ?? "";
+  $("mcpSchema").textContent = tool ? JSON.stringify(tool.inputSchema, null, 2) : "";
+  if (resetArguments) {
+    $("mcpArguments").value = "{}";
+    $("mcpOutput").textContent = "";
+    $("mcpOutput").hidden = true;
+  }
+}
+function clearMcpResults() {
+  marketCatalog = null;
+  $("mcpCatalog").hidden = true;
+  $("mcpTools").open = false;
+  $("mcpTool").replaceChildren();
+  selectMcpTool(true);
+  $("mcpQuotes").hidden = true;
+  $("mcpQuoteTable").replaceChildren();
+  mcpStatus("");
+}
+function showMcpCatalog(catalog) {
+  if (!Array.isArray(catalog?.tools)) throw Error("服务未返回 MCP 工具列表。");
+  marketCatalog = catalog;
+  const info = catalog.server_info ?? {};
+  $("mcpCatalog").hidden = false;
+  $("mcpServer").textContent = [
+    info.name, info.version, catalog.protocol_version && "MCP " + catalog.protocol_version,
+  ].filter(Boolean).join(" · ");
+  const caps = $("mcpCapabilities");
+  caps.replaceChildren();
+  for (const [key, label] of [
+    ["calendar", "交易日历"], ["history", "历史日线"], ["snapshot", "行情快照"],
+  ]) {
+    const found = catalog.capabilities?.[key] === true;
+    const item = node(caps, "div", "", found ? "available" : "");
+    node(item, "dt", label);
+    node(item, "dd", found ? "已发现对应工具" : "未发现对应工具");
+  }
+  const previous = $("mcpTool").value;
+  const keep = catalog.tools.some((tool) => tool.name === previous);
+  setOptions($("mcpTool"), catalog.tools.map((tool) => ({
+    value: tool.name, label: tool.name,
+  })), keep ? previous : catalog.tools[0]?.name);
+  $("mcpTools").hidden = !catalog.tools.length;
+  const publicCatalog = requestedMcpScope === publicMcpScope;
+  const label = publicCatalog ? "查看工具与参数" : "查看与调用工具";
+  $("mcpToolCount").textContent = label + "（" + catalog.tools.length + "）";
+  selectMcpTool(!keep);
+  mcpStatus((publicCatalog ? "公开目录列出 " : "已发现 ") + catalog.tools.length + " 个工具。");
+}
+function showMcpSnapshots(data) {
+  if (!Array.isArray(data?.snapshots)) throw Error("服务未返回行情快照。");
+  $("mcpQuotes").hidden = false;
+  $("mcpQuoteSource").textContent = data.tool;
+  const table = $("mcpQuoteTable");
+  table.replaceChildren();
+  grid(table, ["证券代码", "名称", "最新价（元）", "批次快照时间"], data.snapshots.map(
+    (quote) => [quote.symbol, quote.name, quote.price, quote.as_of],
+  ));
+  mcpStatus("已收到 " + data.snapshots.length + " 只股票的快照。");
+}
+async function receiveMcp(msg) {
+  try {
+    const discovery = msg.action === "mcpDiscover";
+    if (msg.action !== "mcpStudy" && !requestedMcpScope) return;
+    if (msg.error) {
+      let message = msg.error;
+      const saved = savedMcpScope();
+      if (requestedMcpScope !== publicMcpScope && requestedMcpScope !== saved) {
+        if (saved && selectedMcpScope() === saved)
+          message += " 当前已载入最新设置，可重新发现行情工具。";
+        else if (settingsEdited)
+          message += " 表单保留了编辑内容，保存后可重新发现行情工具。";
+      }
+      throw Error(message);
+    }
+    if (discovery) {
+      if (requestedMcpScope === selectedMcpScope()) showMcpCatalog(msg.mcp);
+      return;
+    }
+    if (msg.action === "mcpStudy") {
+      const project = msg.mcp?.project;
+      if (!project?.id) throw Error("服务未返回新项目。");
+      try {
+        await chooseProject(project.id);
+      } catch (error) {
+        throw Error("项目「" + project.name + "」已创建，打开时遇到错误。" + error.message);
+      }
+      tab("library");
+      notice("已打开行情研究项目「" + project.name + "」。");
+      mcpStatus("已创建研究项目「" + project.name + "」。");
+      return;
+    }
+    if (selectedMcpScope() !== requestedMcpScope) return;
+    if (msg.action === "mcpSnapshot") showMcpSnapshots(msg.mcp);
+    if (msg.action === "mcpCall") {
+      const { tool, result } = msg.mcp;
+      $("mcpOutput").textContent = JSON.stringify(result, null, 2);
+      $("mcpOutput").hidden = false;
+      mcpStatus(tool + (result?.isError ? " 返回错误。" : " 已返回结果。"), Boolean(result?.isError));
+    }
+  } catch (error) {
+    mcpStatus(error.message, true);
+  } finally {
+    setPending("");
+  }
+}
+for (const id of ["mcpDiscover", "mcpSnapshot", "mcpStudy"])
+  $(id).onclick = () => request(id);
+$("mcpTool").onchange = () => selectMcpTool(true);
+$("mcpCall").onclick = () => {
+  let args;
+  try {
+    args = JSON.parse($("mcpArguments").value);
+  } catch {
+    mcpStatus("调用参数需要有效的 JSON 对象。", true);
+    return;
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    mcpStatus("调用参数需要 JSON 对象，例如 {}。", true);
+    return;
+  }
+  request("mcpCall", { body: { tool: $("mcpTool").value, arguments: args } });
 };
 $("test").onclick = () => request("test");
 $("agent").onclick = () => request(enabled ? "disable" : "enable");
@@ -166,7 +427,7 @@ function archive() {
     node(
       b,
       "small",
-      sources[r.source] +
+      marketSourceLabel(r.source, r.address) +
         " · " +
         adjustments[r.adjust] +
         " · " +
@@ -181,6 +442,12 @@ function archive() {
       tab("desk");
     };
   }
+}
+function showOnlineSource() {
+  $("railSource").textContent = [
+    view.configured ? "已配置 " + sources[view.config.kind] : "尚未配置在线行情",
+    enabled ? "后台调度" : "窗口调度",
+  ].join(" · ");
 }
 function render() {
   if (!view || page !== "desk") return;
@@ -199,7 +466,8 @@ function render() {
     ? r
       ? labelDataset(r.ctx.dataset)
       : labelDataset(labState?.active.dataset)
-    : sources[r?.source ?? cfg.kind];
+    : marketSourceLabel(r?.source ?? cfg.kind, r ? r.address : cfg.address);
+  if (!localDesk) showOnlineSource();
   $("context").textContent = [
     title,
     adjustments[
@@ -214,7 +482,7 @@ function render() {
       ? "任务 #" +
         r.run +
         " · " +
-        (r.source === "sample" ? "合成示例" : "本地日线") +
+        (sources[r.source] ?? "本地日线") +
         " · " +
         r.scope_label +
         " · " +
@@ -356,6 +624,8 @@ function detail() {
     [r?.names?.[symbol], symbol].filter(Boolean).join("  ") || "请选择股票";
   $("price").textContent = fmt(m?.close);
   $("chartDate").textContent = r?.day ?? "";
+  $("chartSource").hidden = !r || (localDesk && !isMcpSource(r.source));
+  $("chartSource").textContent = r ? marketSourceLabel(r.source, r.address) : "";
   $("verdict").textContent = statuses[o];
   $("verdict").className = "tag " + (o === "yes" ? "hit" : "");
   const dest = $("conditions");
@@ -604,13 +874,11 @@ window.receive = (msg) => {
     }
     return;
   }
-  if (msg.action !== "state") {
-    pending = "";
-    for (const id of ["run", "test", "save", "saveRun", "agent"])
-      $(id).disabled = false;
-  }
+  const mcpReply = Object.hasOwn(mcpProgress, msg.action);
+  if (!mcpReply && msg.action === pending) setPending("");
   if (msg.view) {
     if (msg.offline) {
+      offlineWindow = true;
       $("onlineMode").textContent =
         "此窗口以离线模式运行。常规打开应用后可配置行情源。";
       document.querySelectorAll("#settings fieldset").forEach((fieldset) => {
@@ -618,7 +886,9 @@ window.receive = (msg) => {
       });
     }
     const previous = view?.runs[0]?.id;
-
+    const previousConfig = view?.config;
+    const previousScope = savedMcpScope();
+    const showingSavedMcp = previousScope && selectedMcpScope() === previousScope;
     view = msg.view;
     enabled = msg.enabled;
 
@@ -629,28 +899,35 @@ window.receive = (msg) => {
         resetSelection();
       }
     }
-    if (!localDesk)
-      $("railSource").textContent =
-        (view.configured ? sources[view.config.kind] : "在线行情") +
-        " · " +
-        (enabled ? "后台调度" : "窗口调度");
+    if (!localDesk) showOnlineSource();
     $("agentState").textContent = enabled
       ? "已启用，关闭窗口后仍会检查任务。"
       : "当前仅在窗口打开时自动检查。";
     $("agent").textContent = enabled ? "停用后台任务" : "启用后台任务";
-    if (!initialized || (msg.action === "save" && !msg.error)) {
+    const saved = msg.action === "save" && !msg.error;
+    const configChanged = JSON.stringify(previousConfig) !== JSON.stringify(view.config);
+    if (!initialized || saved || (configChanged && (!settingsEdited || showingSavedMcp))) {
       const cfg = view.config;
       $("kind").value = cfg.kind;
       $("address").value = cfg.address;
+      addressDrafts.set(cfg.kind, cfg.address);
+      $("mcpAuth").value = cfg.mcp_auth ?? "x_api_key";
       $("symbols").value = cfg.symbols.join(", ");
       $("adjust").value = cfg.adjust;
       $("time").value = cfg.time.slice(0, 5);
       $("key").value = "";
       fields();
       initialized = true;
+      settingsEdited = false;
     }
+    if (saved || previousScope !== savedMcpScope()) clearMcpResults();
+    updateMcpPanel();
     render();
     if (page === "archive") archive();
+  }
+  if (mcpReply) {
+    if (msg.action === pending) receiveMcp(msg);
+    return;
   }
   if (msg.action === "save" && runAfterSave) {
     runAfterSave = false;

@@ -3,6 +3,8 @@ mod chat;
 mod data;
 mod engine;
 
+pub(crate) use data::mcp_study::capture_mcp_study;
+
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
 use serde_json::Value;

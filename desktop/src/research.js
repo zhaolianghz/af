@@ -91,8 +91,7 @@ const activeDataset = () => byId(labState?.datasets, labState?.active.dataset);
 const activePool = () => byId(labState?.pools, labState?.active.pool);
 const activeStrategy = () =>
   byId(labState?.strategies, labState?.active.strategy);
-const sourceName = (s) =>
-  s === "sample" ? "合成示例" : s === "import" ? "本地导入" : (s ?? "");
+const sourceName = (s) => sources[s] ?? s ?? "";
 const versionName = (x) => (x ? x.name + " · v" + x.version : "未选择版本");
 function labelDataset(id) {
   const x = byId(labState?.datasets, id);
@@ -201,9 +200,11 @@ function projectFields() {
     ["来源", sourceName(ds.source)],
     ["覆盖日历", ds.days[0] + " ～ " + ds.days.at(-1)],
     ["日线记录", fmt(cov.records, 0)],
-    ["日历口径", ds.calendar === "explicit" ? "指定日历" : "样本日期并集"],
+    ["日历口径", ds.calendar === "mcp" ? "行情服务交易日历" : ds.calendar === "explicit" ? "指定日历" : "样本日期并集"],
     ["价格口径", adjustments[ds.adjust]],
-    ["原始文件", ds.filename || "内置样本"],
+    ...(ds.endpoint
+      ? [["MCP 服务", ds.endpoint], ["日线工具", ds.history_tool]]
+      : [["原始文件", ds.filename || "内置样本"]]),
     ["证券范围", ds.symbols.length + " 只"],
     ["数据版本", String(ds.digest ?? ds.id)],
   ]);
@@ -775,13 +776,13 @@ function rawTable(dest, rows) {
       "最低",
       "收盘",
       "成交量（股）",
-      "源文件记录",
+      "原始记录",
     ],
     rows.map((r) => {
       let original = r.line ?? "—";
       if (r.raw && Object.keys(r.raw).length) {
         original = document.createElement("details");
-        node(original, "summary", "第 " + r.line + " 行");
+        node(original, "summary", r.line == null ? "MCP 返回字段" : "第 " + r.line + " 行");
         const fields = node(original, "dl", "", "raw-fields");
         for (const [column, value] of Object.entries(r.raw)) {
           node(fields, "dt", column);
@@ -1175,6 +1176,8 @@ async function showJobs() {
     { value: "", label: "全部来源" },
     { value: "sample", label: "合成示例" },
     { value: "import", label: "本地导入" },
+    { value: "hithink_mcp", label: "同花顺 MCP" },
+    { value: "mcp", label: "自定义 MCP" },
   ]);
   source.value = archiveQuery.source || "";
   const statuses = formSelect(filters, "任务状态", [

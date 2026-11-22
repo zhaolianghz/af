@@ -526,6 +526,75 @@ textarea {
   margin: 12px 0;
   font-size: 13px;
 }
+#mcpPanel .actions {
+  flex-wrap: wrap;
+}
+#address:read-only {
+  background: #f4f6f0;
+}
+#mcpStatus:empty {
+  display: none;
+}
+#mcpStatus:not(.inlineError) {
+  color: var(--green);
+}
+#mcpScope,
+#mcpCatalog,
+#mcpQuoteSource,
+.heading p,
+.archiveRow small,
+#chartSource {
+  overflow-wrap: anywhere;
+}
+#mcpCapabilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 30px;
+  margin: 10px 0;
+}
+#mcpCapabilities dt {
+  font-weight: 600;
+  font-size: 13px;
+}
+#mcpCapabilities dd {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+#mcpCapabilities .available dd {
+  color: var(--green);
+}
+#mcpTools,
+#mcpQuotes,
+.mcpStudy {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+#mcpPanel pre,
+#mcpArguments {
+  font: 12px/1.6 var(--mono);
+}
+#mcpPanel pre {
+  max-height: 250px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: #f4f6f0;
+  padding: 10px;
+  border-radius: 5px;
+}
+#mcpTools button {
+  margin-top: 6px;
+}
+#mcpQuotes h3 {
+  font-size: 14px;
+  margin: 0;
+}
+.mcpStudy small {
+  display: block;
+  margin-top: 6px;
+}
 .archiveRow {
   display: flex;
   justify-content: space-between;

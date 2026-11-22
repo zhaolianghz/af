@@ -72,6 +72,16 @@ impl Store {
             .optional()?;
         value.map(|v| Ok(serde_json::from_str(&v)?)).transpose()
     }
+    pub fn checked_config(&self, expected: Option<&Config>) -> Result<Option<Config>> {
+        let saved = self.config()?;
+        if let Some(expected) = expected {
+            anyhow::ensure!(
+                saved.as_ref() == Some(expected),
+                "行情设置已更新。请刷新后核对服务地址和股票池，再执行操作。"
+            );
+        }
+        Ok(saved)
+    }
     pub fn save(&self, mut cfg: Config, key: &str) -> Result<()> {
         cfg.normalize()?;
         let _lock = self.lock()?;
@@ -130,8 +140,11 @@ impl Store {
         Ok(json!({"metrics":report["picks"],"days":[],"prices":{},"legacy":true}))
     }
     pub fn tick(&mut self, now: DateTime<Utc>) -> Result<String> {
+        self.tick_for(now, None)
+    }
+    pub fn tick_for(&mut self, now: DateTime<Utc>, expected: Option<&Config>) -> Result<String> {
         let _lock = self.lock()?;
-        let Some(cfg) = self.config()? else {
+        let Some(cfg) = self.checked_config(expected)? else {
             return Ok("请先设置行情源".into());
         };
         let result = self.run(&cfg, now);
@@ -233,8 +246,14 @@ impl Store {
             prices.insert(&stock.symbol, points);
         }
         let snapshot = json!({"metrics":metrics,"prices":prices,"days":days});
-        let report = json!({"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
+        let mut report = json!({"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
             "suspended":incoming.suspended,"strategy":STRATEGY,"picks":picks});
+        if let Some(endpoint) = cfg.mcp_url() {
+            report["endpoint"] = json!(endpoint);
+            if let Some(tool) = incoming.mcp_history_tool {
+                report["history_tool"] = json!(tool);
+            }
+        }
         let tx = self.db.transaction()?;
         {
             let mut ins = tx.prepare("INSERT OR REPLACE INTO bars VALUES(?1,?2,?3,?4,?5,?6)")?;

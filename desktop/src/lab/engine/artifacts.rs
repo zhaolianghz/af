@@ -101,6 +101,7 @@ pub(super) fn compare(a: &Value, b: &Value) -> Result<Value> {
         json!({"comparable":true,"context":a["context"],"context_a":a["context"],"context_b":b["context"],
         "rules_a":a["rules"],"rules_b":b["rules"],"source":a["source"],"adjust":a["adjust"],
         "filename":a["filename"],"digest":a["digest"],"captured_at":a["captured_at"],
+        "endpoint":a["endpoint"],"history_tool":a["history_tool"],
         "price_unit":a["price_unit"],"volume_unit":a["volume_unit"],"as_of":a["as_of"],"symbols":a["symbols"],
         "partial":a["partial"]==true || b["partial"]==true,"days":by_day,
         "totals":{"added":added,"removed":removed,"common":common}}),
@@ -247,6 +248,8 @@ fn source_label(v: &Value) -> &'static str {
     match v["source"].as_str() {
         Some("sample") => "合成示例",
         Some("import") => "本地导入",
+        Some("hithink_mcp") => "同花顺 MCP",
+        Some("mcp") => "自定义 MCP",
         _ => "本地数据",
     }
 }
@@ -284,6 +287,13 @@ pub(super) fn markdown(run: i64, node: &str, v: &Value) -> Result<String> {
             md,
             "导入文件 {}，摘要 {}。",
             text(&v["filename"]),
+            text(&v["digest"])
+        )?;
+    } else if let Some(endpoint) = v["endpoint"].as_str() {
+        writeln!(
+            md,
+            "MCP 行情服务 {endpoint}，历史日线工具 {}，数据摘要 {}。",
+            text(&v["history_tool"]),
             text(&v["digest"])
         )?;
     }

@@ -53,7 +53,7 @@
   const context = () => clone(labContext());
   const byId = (list, id) => (state()?.[list] || []).find((item) => item.id === Number(id));
   const version = (item, fallback) => item ? item.name + " v" + item.version : fallback;
-  const sourceName = (dataset) => dataset?.source === "sample" ? "合成示例" : dataset?.filename || dataset?.name || "";
+  const sourceName = (dataset) => dataset?.filename || sources[dataset?.source] || dataset?.name || "";
   const adjustName = (value) => ({ none: "不复权", forward: "前复权", backward: "后复权" }[value] || value || "");
   const toolName = (id) => catalog.get(id)?.name || toolNames[id] || id;
   const typeName = (type) => typeNames[type] || type;
@@ -1163,7 +1163,7 @@
   }
   function dailySource(data) {
     const dataset = byId("datasets", data.context?.dataset);
-    return [sourceName(dataset) || (data.source === "sample" ? "合成示例" : "本地导入"), adjustName(data.adjust), "价格 元 / 成交量 股"].filter(Boolean).join(" · ");
+    return [sourceName(dataset) || sources[data.source], adjustName(data.adjust), "价格 元 / 成交量 股"].filter(Boolean).join(" · ");
   }
   function renderDaily(holder, run, n, data, host) {
     if (data.comparable === false) { holder.append(el("p", "输入口径不同：" + data.differences.join("、"))); return; }
@@ -1231,7 +1231,7 @@
             if (!result.rows.length) { content.textContent = "此数据版本没有该证券日的原始记录。"; return; }
             table(content, ["日期", "状态", "最高价", "收盘价", "成交量", "来源行"], result.rows.map((bar) =>
               [bar.date, statuses[bar.status] || "有行情", number(bar.high, 4), number(bar.close, 4), number(bar.volume),
-                bar.line ?? (bar.status === "gap" ? "无原始记录" : result.source === "sample" ? "内置样本" : "—")]));
+                bar.line ?? (bar.status === "gap" ? "无原始记录" : result.source === "sample" ? "内置样本" : sources[result.source] || "—")]));
           })
           .catch((error) => { content.textContent = error.message; });
       };

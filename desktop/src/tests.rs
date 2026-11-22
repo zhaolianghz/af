@@ -3,6 +3,8 @@ use chrono::{DateTime, Utc};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use tempfile::tempdir;
 
+mod mcp;
+
 // Implements the same stdin/stdout contract as a user-installed source.
 // The fixture deliberately excludes the National Day holiday.
 const ADAPTER: &str = r#"#!/usr/bin/env python3

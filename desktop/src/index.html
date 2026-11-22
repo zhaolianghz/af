@@ -31,7 +31,7 @@
       </nav>
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
-          >尚未连接行情源</small
+          >正在读取本地项目</small
         >
       </div>
     </aside>
@@ -88,7 +88,7 @@
             </div>
             <div class="quote">
               <strong id="price">—</strong><span>元</span
-              ><small id="chartDate"></small>
+              ><small id="chartDate"></small><small id="chartSource" hidden></small>
             </div>
             <div class="plot">
               <canvas id="chart" aria-label="收盘价与成交量走势"></canvas>
@@ -164,22 +164,33 @@
             <h2>行情源</h2>
             <label for="kind">接入方式</label
             ><select id="kind">
+              <option value="hithink_mcp">同花顺 MCP · A 股行情</option>
               <option value="hithink">同花顺 · 官方 API</option>
+              <option value="mcp">自定义行情 MCP</option>
               <option value="http">自定义 HTTP</option>
               <option value="cli">本机 CLI 适配器</option>
             </select>
             <div id="addrRow">
               <label for="address" id="addrLabel">服务地址</label
-              ><input id="address" />
+              ><input id="address" spellcheck="false" />
+              <small id="mcpAddressHint" hidden>支持 HTTPS 和本机回环 HTTP 地址。</small>
+            </div>
+            <div id="mcpAuthRow" hidden>
+              <label for="mcpAuth">凭据发送方式</label>
+              <select id="mcpAuth">
+                <option value="x_api_key">X-api-key</option>
+                <option value="bearer">Authorization · Bearer Token</option>
+              </select>
             </div>
             <div id="keyRow">
-              <label for="key">API Key</label
+              <label for="key" id="keyLabel">API Key</label
               ><input
                 id="key"
                 type="password"
                 autocomplete="off"
+                aria-describedby="keyHint"
                 placeholder="留空以使用已有密钥"
-              /><small>密钥保存在 macOS 钥匙串中。</small>
+              /><small id="keyHint">密钥保存在 macOS 钥匙串中。</small>
             </div>
             <label for="symbols">股票池</label
             ><textarea id="symbols" spellcheck="false"></textarea
@@ -205,6 +216,7 @@
               入选条件为收盘价突破前 20 个交易日最高价，且成交量至少为前 5
               日均量的 2 倍。
             </p>
+            <p class="muted" id="mcpSetup" hidden>「保存并筛选」使用行情源的交易日历和历史日线运行盘后筛选。</p>
             <div class="actions">
               <button class="primary" id="saveRun">保存并筛选</button
               ><button id="save">保存设置</button
@@ -212,6 +224,45 @@
             </div>
           </fieldset>
         </form>
+        <fieldset id="mcpPanel" aria-labelledby="mcpHeading" hidden>
+          <h2 id="mcpHeading">MCP 行情工具</h2>
+          <p id="mcpScope" class="muted"></p>
+          <div class="actions">
+            <button type="button" id="mcpDiscover" aria-controls="mcpCatalog">发现行情工具</button>
+            <button type="button" id="mcpSnapshot" aria-controls="mcpQuotes">查询最新快照</button>
+          </div>
+          <p id="mcpStatus" role="status" aria-live="polite"></p>
+          <div id="mcpResults" hidden>
+            <section id="mcpCatalog" hidden>
+              <p id="mcpServer"></p>
+              <dl id="mcpCapabilities"></dl>
+              <details id="mcpTools" hidden>
+                <summary id="mcpToolCount"></summary>
+                <label for="mcpTool">选择工具</label><select id="mcpTool"></select>
+                <p id="mcpToolDescription"></p>
+                <details>
+                  <summary>输入参数定义（JSON Schema）</summary>
+                  <pre id="mcpSchema"></pre>
+                </details>
+                <div id="mcpInvocation" hidden>
+                  <label for="mcpArguments">调用参数（JSON 对象）</label>
+                  <textarea id="mcpArguments" spellcheck="false">{}</textarea>
+                  <button type="button" id="mcpCall">调用所选工具</button>
+                  <pre id="mcpOutput" aria-label="工具返回结果" hidden></pre>
+                </div>
+              </details>
+            </section>
+            <section id="mcpQuotes" hidden>
+              <h3>上次快照</h3>
+              <p id="mcpQuoteSource" class="muted"></p>
+              <div id="mcpQuoteTable"></div>
+            </section>
+          </div>
+          <div class="mcpStudy">
+            <button type="button" id="mcpStudy">用近期日线新建研究项目</button>
+            <small>按已保存的股票池与复权口径，取最近最多 60 个已到期交易日。新项目可在研究工作台、研究助手和工作流中离线使用。</small>
+          </div>
+        </fieldset>
         <fieldset>
           <h2>后台筛选</h2>
           <p id="agentState"></p>

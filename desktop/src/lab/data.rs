@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::model::{Bar, BreakoutRules, Date};
 
 mod csv_import;
+pub(crate) mod mcp_study;
 mod replay;
 mod sample;
 #[cfg(test)]

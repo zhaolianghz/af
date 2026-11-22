@@ -62,3 +62,18 @@ python3 desktop/tests/replay_benchmark.py --binary "$appbin"
 ```
 
 M3 按 PRD 使用真实账号验证同花顺权限、实际交易日历、后台唤醒以及系统通知。此次交付的补跑证据来自本地样本日历与测试时钟。[桌面运行说明](../../desktop/README.md)
+
+## A15 行情 MCP 验收
+
+2026 年 11 月 22 日，桌面 Rust 客户端匿名连接同花顺 A 股 MCP，协商到协议版本 `2025-06-18`。当次公开目录返回 21 个工具，其中包括交易日历、行情快照和逐股历史日线。目录发现通过桌面 IPC 入口执行，未保存行情配置。真实账户的数据权限和额度仍待配置 Key 后核验。[同花顺官方接入说明](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp.md)
+
+本机测试服务提供分页目录、交易日历、快照、批量日线和一个自定义工具。工作台完成工具发现、手动调用和盘后筛选。测试证券 600519.SH 的合成快照价为 13.25 元，筛选采用的收盘价为 13 元，前 20 日最高价为 10 元。当日成交 200 股，正好达到前 5 日均量 100 股的两倍。将 2 只股票的 60 个交易日保存为新项目后，关闭服务，助手与已发布工作流仍能分别复算出相同阈值。服务拒绝历史数据时，原项目和数据版本均保留。
+
+以下命令分别重跑本地数据链路、界面交互和无密钥的官方目录检查。最后一条会访问官方目录。
+
+```sh
+cargo test --manifest-path desktop/Cargo.toml --locked --offline market_mcp_selects_with_history
+node desktop/tests/market_source_ui.cjs
+AF_UI_BROWSER=webkit node desktop/tests/market_source_ui.cjs
+cargo test --manifest-path desktop/Cargo.toml --locked --offline discover_official_public_market_tools_before_configuring_a_key -- --ignored --nocapture
+```

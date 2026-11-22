@@ -1,37 +1,46 @@
-use crate::model::{Bar, Config, Date, Kind, Series, shanghai};
+use crate::model::{Bar, Config, Date, Kind, McpAuth, Series, shanghai};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     io::{Read, Seek, Write},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
+mod hithink_mcp;
+
 const BASE: &str = "https://fuyao.aicubes.cn";
 const SERVICE: &str = "AF Selector · Market Data";
 const LIMIT: u64 = 16 * 1024 * 1024;
 
-fn account(c: &Config) -> &str {
-    if c.kind == Kind::Hithink {
-        "hithink"
-    } else {
-        &c.address
+fn account(c: &Config) -> Cow<'_, str> {
+    match c.kind {
+        Kind::Hithink | Kind::HithinkMcp => Cow::Borrowed("hithink"),
+        Kind::Mcp => {
+            let mode = match c.mcp_auth {
+                McpAuth::XApiKey => "x_api_key",
+                McpAuth::Bearer => "bearer",
+            };
+            Cow::Owned(format!("mcp:{mode}:{}", c.address))
+        }
+        Kind::Http | Kind::Cli => Cow::Borrowed(&c.address),
     }
 }
 pub fn store_key(c: &Config, key: &str) -> Result<()> {
     if !key.is_empty() && c.kind != Kind::Cli {
-        security_framework::passwords::set_generic_password(SERVICE, account(c), key.as_bytes())
+        security_framework::passwords::set_generic_password(SERVICE, &account(c), key.as_bytes())
             .context("无法保存行情密钥到 macOS 钥匙串")?;
     }
     Ok(())
 }
 fn key(c: &Config) -> Result<Option<String>> {
-    match security_framework::passwords::get_generic_password(SERVICE, account(c)) {
+    match security_framework::passwords::get_generic_password(SERVICE, &account(c)) {
         Ok(bytes) => Ok(Some(String::from_utf8(bytes)?)),
-        Err(e) if e.code() == -25300 && c.kind == Kind::Hithink => {
+        Err(e) if e.code() == -25300 && c.kind.is_hithink() => {
             Ok(std::env::var("HITHINK_FINANCE_API_KEY")
                 .ok()
                 .filter(|k| !k.trim().is_empty()))
@@ -111,6 +120,8 @@ struct ThsBar {
 pub struct MarketData {
     pub series: Series,
     pub suspended: BTreeSet<String>,
+    pub mcp_rows: BTreeMap<String, BTreeMap<Date, Value>>,
+    pub mcp_history_tool: Option<&'static str>,
 }
 
 pub struct Source<'a> {
@@ -119,27 +130,54 @@ pub struct Source<'a> {
     key: Option<String>,
     base: &'a str,
 }
+
+pub fn official_public_catalog() -> Result<Value> {
+    let cfg = Config {
+        kind: Kind::HithinkMcp,
+        ..Config::default()
+    };
+    Source::with_key(&cfg, None).mcp_catalog()
+}
+
 impl<'a> Source<'a> {
     pub fn new(cfg: &'a Config) -> Result<Self> {
+        let source = Self::configured(cfg)?;
+        source.require_market_key()?;
+        Ok(source)
+    }
+    pub fn for_discovery(cfg: &'a Config) -> Result<Self> {
+        cfg.mcp_url().context("请选择 MCP 行情源")?;
+        Self::configured(cfg)
+    }
+    fn require_market_key(&self) -> Result<()> {
+        ensure!(
+            !self.cfg.kind.is_hithink() || self.key.is_some(),
+            "请在行情源设置里填写同花顺 API Key"
+        );
+        Ok(())
+    }
+    fn configured(cfg: &'a Config) -> Result<Self> {
+        if cfg.kind == Kind::Mcp {
+            cfg.http_address()?;
+        }
         let key = if cfg.kind == Kind::Cli {
             None
         } else {
             key(cfg)?
         };
-        ensure!(
-            cfg.kind != Kind::Hithink || key.is_some(),
-            "请在行情源设置里填写同花顺 API Key"
-        );
+        Ok(Self::with_key(cfg, key))
+    }
+    fn with_key(cfg: &'a Config, key: Option<String>) -> Self {
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_secs(40))
             .redirects(0)
             .build();
-        Ok(Self {
+        Self {
             cfg,
             agent,
             key,
             base: BASE,
-        })
+        }
     }
     fn http(&self, req: ureq::Request, body: Option<&Value>) -> Result<ureq::Response> {
         let req = if let Some(key) = &self.key {
@@ -177,10 +215,13 @@ impl<'a> Source<'a> {
                     .into_reader(),
             ),
             Kind::Cli => Ok(serde_json::from_value(cli(&self.cfg.address, &payload)?)?),
-            Kind::Hithink => unreachable!(),
+            _ => bail!("当前行情源使用独立的行情协议"),
         }
     }
     pub fn calendar(&self, as_of: Date) -> Result<Vec<Date>> {
+        if self.cfg.mcp_url().is_some() {
+            return self.mcp_calendar(as_of);
+        }
         if self.cfg.kind == Kind::Hithink {
             let days: Items<TradingDay> = self.ths("/api/a-share/calendar/trading-days", &[])?;
             return days
@@ -199,6 +240,9 @@ impl<'a> Source<'a> {
         Ok(cal.days)
     }
     pub fn bars(&self, start: Date, end: Date) -> Result<MarketData> {
+        if self.cfg.mcp_url().is_some() {
+            return self.mcp_bars(start, end);
+        }
         let mut data = MarketData::default();
         for symbols in self.cfg.symbols.chunks(10) {
             if self.cfg.kind == Kind::Hithink {
@@ -308,12 +352,13 @@ mod tests {
         thread,
     };
 
-    fn server(replies: Vec<Value>) -> (String, thread::JoinHandle<Vec<String>>) {
+    pub(super) fn server(replies: Vec<Value>) -> (String, thread::JoinHandle<Vec<String>>) {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", socket.local_addr().unwrap());
         let handle = thread::spawn(move || {
             let mut requests = Vec::new();
-            for reply in replies {
+            let mut replies = replies.into_iter();
+            while !replies.as_slice().is_empty() {
                 let (mut stream, _) = socket.accept().unwrap();
                 let mut read = BufReader::new(&stream);
                 let mut header = String::new();
@@ -333,11 +378,27 @@ mod tests {
                     .unwrap_or(0);
                 let mut body = vec![0; len];
                 read.read_exact(&mut body).unwrap();
+                let message: Option<Value> = serde_json::from_slice(&body).ok();
                 requests.push(format!("{header}{}", String::from_utf8(body).unwrap()));
-                let body = reply.to_string();
+                let mut reply = if message
+                    .as_ref()
+                    .is_some_and(|m| m["method"] == "server/discover")
+                {
+                    json!({"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}})
+                } else {
+                    replies.next().unwrap()
+                };
+                if reply["jsonrpc"] == "2.0" {
+                    reply["id"] = message.unwrap()["id"].clone();
+                }
+                let (status, body) = if reply.is_null() {
+                    ("202 Accepted", String::new())
+                } else {
+                    ("200 OK", reply.to_string())
+                };
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
                     body.len(),
                     body
                 )
@@ -362,7 +423,10 @@ mod tests {
             json!({"code":0,"data":{"interval":"1d","adjust":"none","item":[{"thscode":"600519.SH","item":[{"date_ms":ms,"high_price":11,"close_price":10,"volume":1200}]}]}}),
             json!({"code":2002,"data":null}),
         ]);
-        let cfg = Config::default();
+        let cfg = Config {
+            kind: Kind::Hithink,
+            ..Config::default()
+        };
         let src = Source {
             cfg: &cfg,
             agent: ureq::agent(),

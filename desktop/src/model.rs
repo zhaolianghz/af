@@ -13,17 +13,41 @@ pub fn shanghai() -> FixedOffset {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Hithink,
+    HithinkMcp,
+    Mcp,
     Http,
     Cli,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Kind {
+    pub fn is_hithink(&self) -> bool {
+        matches!(self, Self::Hithink | Self::HithinkMcp)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpAuth {
+    #[default]
+    XApiKey,
+    Bearer,
+}
+
+impl McpAuth {
+    fn is_default(&self) -> bool {
+        *self == Self::XApiKey
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub kind: Kind,
     pub address: String,
+    #[serde(default, skip_serializing_if = "McpAuth::is_default")]
+    pub mcp_auth: McpAuth,
     pub symbols: Vec<String>,
     pub adjust: String,
     pub time: NaiveTime,
@@ -32,8 +56,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            kind: Kind::Hithink,
+            kind: Kind::HithinkMcp,
             address: String::new(),
+            mcp_auth: McpAuth::default(),
             symbols: vec!["000001.SZ".into(), "600519.SH".into()],
             adjust: "none".into(),
             time: NaiveTime::from_hms_opt(16, 30, 0).unwrap(),
@@ -42,6 +67,37 @@ impl Default for Config {
 }
 
 impl Config {
+    pub fn mcp_url(&self) -> Option<&str> {
+        match self.kind {
+            Kind::HithinkMcp => Some("https://fuyao.aicubes.cn/mcp/a-share"),
+            Kind::Mcp => Some(&self.address),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn http_address(&self) -> Result<url::Url> {
+        let url = url::Url::parse(&self.address).context("请输入完整的行情服务地址")?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none(),
+            "请填写不带凭据、查询参数或片段的 HTTP 地址"
+        );
+        if self.kind == Kind::Mcp && url.scheme() == "http" {
+            let local = match url.host() {
+                Some(url::Host::Domain(host)) => host == "localhost",
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                None => false,
+            };
+            ensure!(local, "远程 MCP 行情服务需要 HTTPS，本机回环地址支持 HTTP");
+        }
+        Ok(url)
+    }
+
     pub fn normalize(&mut self) -> Result<()> {
         for symbol in &mut self.symbols {
             *symbol = symbol.trim().to_ascii_uppercase();
@@ -59,25 +115,20 @@ impl Config {
         self.symbols.dedup();
         ensure!(!self.symbols.is_empty(), "请填写股票池");
         self.address = self.address.trim().to_owned();
+        if self.kind != Kind::Mcp {
+            self.mcp_auth = McpAuth::XApiKey;
+        }
         match self.kind {
             Kind::Http => {
-                let url = url::Url::parse(&self.address)?;
-                ensure!(
-                    matches!(url.scheme(), "https" | "http")
-                        && url.has_host()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                        && url.query().is_none()
-                        && url.fragment().is_none(),
-                    "请填写不带凭据、查询参数或片段的 HTTP 地址"
-                );
+                self.http_address()?;
             }
+            Kind::Mcp => self.address = self.http_address()?.into(),
             Kind::Cli => ensure!(
                 std::path::Path::new(&self.address).is_absolute()
                     && std::path::Path::new(&self.address).is_file(),
                 "请输入行情适配器可执行文件的绝对路径"
             ),
-            Kind::Hithink => self.address.clear(),
+            Kind::Hithink | Kind::HithinkMcp => self.address.clear(),
         }
         ensure!(
             matches!(self.adjust.as_str(), "none" | "forward" | "backward"),
@@ -90,6 +141,16 @@ impl Config {
         Ok(())
     }
     pub fn source_id(&self) -> String {
+        if self.kind == Kind::Mcp && self.mcp_auth == McpAuth::Bearer {
+            return serde_json::to_string(&(
+                &self.kind,
+                &self.address,
+                &self.adjust,
+                self.mcp_auth,
+            ))
+            .unwrap();
+        }
+        // Keep the existing SQLite keys for all sources that used the default auth mode.
         serde_json::to_string(&(&self.kind, &self.address, &self.adjust)).unwrap()
     }
     pub fn scope(&self) -> String {
@@ -98,6 +159,16 @@ impl Config {
 }
 
 pub fn window(days: &[Date], now: DateTime<Utc>, time: NaiveTime) -> Result<Vec<Date>> {
+    recent_sessions(days, now, time, LOOKBACK + 1)
+}
+
+pub fn recent_sessions(
+    days: &[Date],
+    now: DateTime<Utc>,
+    time: NaiveTime,
+    limit: usize,
+) -> Result<Vec<Date>> {
+    ensure!(limit > LOOKBACK, "至少需要 {} 个交易日", LOOKBACK + 1);
     let local = now.with_timezone(&shanghai());
     let eligible: BTreeSet<_> = days
         .iter()
@@ -106,16 +177,12 @@ pub fn window(days: &[Date], now: DateTime<Utc>, time: NaiveTime) -> Result<Vec<
         .collect();
     ensure!(
         eligible.len() > LOOKBACK,
-        "交易日历不足，至少需要 21 个已到期交易日"
+        "交易日历不足，至少需要 {} 个已到期交易日",
+        LOOKBACK + 1
     );
-    Ok(eligible
-        .into_iter()
-        .rev()
-        .take(LOOKBACK + 1)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect())
+    let mut selected: Vec<_> = eligible.into_iter().rev().take(limit).collect();
+    selected.reverse();
+    Ok(selected)
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
