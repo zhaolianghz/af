@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { chromium, webkit } = require("../../frontend/node_modules/playwright");
+const { chromium, webkit } = require("@playwright/test");
 
 const desktop = path.resolve(__dirname, "..");
 function native(binary, profile, flag, body) {
@@ -30,7 +30,7 @@ function desktopHTML() {
   for (const [marker, file] of [
     ["<!-- RESEARCH -->", "research.html"], ["<!-- STUDIO -->", "studio.html"],
     ["/* RESEARCH_CSS */", "research.css"], ["/* STUDIO_CSS */", "studio.css"],
-    ["// RESEARCH_JS", "research.js"], ["// STUDIO_JS", "studio.js"],
+    ["// RESEARCH_JS", "research.js"], ["// SKILLS_JS", "skills.js"], ["// STUDIO_JS", "studio.js"],
     ["/* WORKBENCH_CSS */", "workbench.css"], ["// WORKBENCH_JS", "workbench.js"],
   ]) {
     assert.ok(html.includes(marker), "Missing native HTML marker " + marker);

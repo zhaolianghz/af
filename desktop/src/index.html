@@ -21,8 +21,13 @@
         ><strong>AF Selector</strong>
       </div>
       <nav aria-label="工作区">
+        <button id="liveDeskTab"><i aria-hidden="true">⚡</i>今日盯盘</button>
         <button id="deskTab" aria-current="page"><i aria-hidden="true">▥</i>研究工作台</button>
+        <button id="portfolioTab"><i aria-hidden="true">💼</i>持仓与账本</button>
+        <button id="backtestTab"><i aria-hidden="true">📈</i>组合回测</button>
+        <button id="reviewTab"><i aria-hidden="true">📝</i>复盘与日志</button>
         <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
+        <button id="skillsTab"><i aria-hidden="true">◈</i>策略中心</button>
         <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
         <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
         <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
@@ -276,11 +281,370 @@
         </fieldset>
       </section>
 
+      <!-- LIVE DESK -->
+      <section id="liveDesk" hidden class="live-desk-pane">
+        <div class="heading">
+          <div>
+            <h1>今日盯盘 · 实战工作台</h1>
+            <p id="liveSessionStatus"><span class="badge" id="sessionBadge">获取交易时段…</span> <span id="sessionDesc"></span></p>
+          </div>
+          <div class="actions">
+            <span class="chip-balance">模拟账户可用资金: <strong id="liveAccountCash">—</strong></span>
+            <button id="liveRefreshBtn">刷新行情</button>
+          </div>
+        </div>
+
+        <div class="live-grid">
+          <!-- Left: Watchlist & Holdings Real-time Quotes -->
+          <div class="live-col-left">
+            <div class="card-head">
+              <h3>自选与监控池</h3>
+              <button id="addWatchlistBtn" class="sm-btn">+ 加自选</button>
+            </div>
+            <div class="live-table-wrap">
+              <table class="compact-table" id="watchlistTable">
+                <thead>
+                  <tr>
+                    <th>代码</th>
+                    <th>现价</th>
+                    <th>涨跌幅</th>
+                    <th>量比</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="watchlistBody">
+                  <tr><td colspan="5" class="muted text-center">加载自选列表中…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Middle: Intraday & Multi-period Chart -->
+          <div class="live-col-mid">
+            <div class="card-head">
+              <div>
+                <span class="eyeline" id="chartSymbolName">请选择标的</span>
+                <h2 id="chartCurrentPrice">—</h2>
+              </div>
+              <div class="chart-period-tabs">
+                <button class="period-btn" data-period="1m">分时</button>
+                <button class="period-btn" data-period="5m">5分</button>
+                <button class="period-btn" data-period="15m">15分</button>
+                <button class="period-btn" data-period="60m">60分</button>
+                <button class="period-btn active" data-period="1d">日线</button>
+              </div>
+            </div>
+            <div class="chart-canvas-container">
+              <canvas id="liveChartCanvas" height="340"></canvas>
+            </div>
+            <div class="chart-indicators-legend">
+              <span class="tag-ind tag-ma5">MA5: <b id="indMa5">—</b></span>
+              <span class="tag-ind tag-ma20">MA20: <b id="indMa20">—</b></span>
+              <span class="tag-ind tag-entry">买入上限: <b id="planEntryLvl">—</b></span>
+              <span class="tag-ind tag-sl">止损位: <b id="planSlLvl">—</b></span>
+              <span class="tag-ind tag-tp">止盈位: <b id="planTpLvl">—</b></span>
+            </div>
+          </div>
+
+          <!-- Right: Trade Plan & Paper Order & Alert Stream -->
+          <div class="live-col-right">
+            <div class="plan-card">
+              <h3>交易计划与风控定仓</h3>
+              <div class="form-row">
+                <label>标的代码</label>
+                <input type="text" id="planSymbolInput" placeholder="如 600519.SH" value="600519.SH">
+              </div>
+              <div class="form-row-2">
+                <div>
+                  <label>买入区间上限</label>
+                  <input type="number" id="planEntryHighInput" step="0.01" value="20.00">
+                </div>
+                <div>
+                  <label>计划止损价</label>
+                  <input type="number" id="planStopLossInput" step="0.01" value="18.50">
+                </div>
+              </div>
+              <div class="form-row-2">
+                <div>
+                  <label>止盈目标价</label>
+                  <input type="number" id="planTakeProfitInput" step="0.01" value="23.00">
+                </div>
+                <div>
+                  <label>单笔最大风险 (元)</label>
+                  <input type="number" id="planMaxRiskInput" step="100" value="10000">
+                </div>
+              </div>
+              <div class="calc-box" id="calcResultBox">
+                <div>建议仓位: <strong id="calcQty">0</strong> 股 (<span id="calcHand">0</span> 手)</div>
+                <div>盈亏比 R: <strong id="calcRatio">0.0</strong> · 拟投入: <strong id="calcCapital">0</strong> 元</div>
+              </div>
+              <div class="plan-actions">
+                <button id="calcPlanBtn" class="sm-btn">智能计算仓位</button>
+                <button id="savePlanBtn" class="primary sm-btn">激活计划与预警</button>
+              </div>
+
+              <div class="order-quick-actions">
+                <button id="quickBuyBtn" class="buy-btn">快捷模拟买入</button>
+                <button id="quickSellBtn" class="sell-btn">快捷模拟卖出</button>
+              </div>
+            </div>
+
+            <div class="alert-stream-card">
+              <div class="card-head">
+                <h3>盘中触发预警</h3>
+                <span class="badge" id="alertCountBadge">0 条</span>
+              </div>
+              <div class="alert-list" id="alertListContainer">
+                <div class="muted text-center" style="padding:15px 0;">暂无触发事件</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PORTFOLIO & LEDGER -->
+      <section id="portfolio" hidden class="portfolio-pane">
+        <div class="heading">
+          <div>
+            <h1>持仓与成交账本</h1>
+            <p>精确执行 A 股 T+1 清算制度与印花税/佣金规则，支持交割单导入与对账</p>
+          </div>
+          <div class="actions">
+            <select id="portfolioAccountSelect" aria-label="交易账户"></select>
+            <button id="importCsvToggleBtn">导入券商交割单</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <label>总资产 (元)</label>
+            <strong id="portTotalAssets">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>可用资金 (元)</label>
+            <strong id="portCash">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>持仓市值 (元)</label>
+            <strong id="portMarketVal">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>累计盈亏 (元)</label>
+            <strong id="portTotalPnl">—</strong>
+            <small id="portTotalPnlRatio">—</small>
+          </div>
+          <div class="kpi-card">
+            <label>总仓位比例</label>
+            <strong id="portPositionRatio">—</strong>
+          </div>
+        </div>
+
+        <div id="csvImportPanel" class="csv-import-box" hidden>
+          <h3>导入券商交割单 CSV</h3>
+          <p class="muted">自动匹配「成交日期、证券代码、买卖方向、成交数量、成交价格」列，去重入库并重算持仓快照。</p>
+          <textarea id="csvContentInput" placeholder="在此粘贴券商导出的 CSV 内容，例如：&#10;成交日期,证券代码,买卖方向,成交数量,成交价格&#10;2026-11-20,600519.SH,买入,1000,100.00" rows="5"></textarea>
+          <div class="actions" style="margin-top:8px;">
+            <button id="doImportCsvBtn" class="primary">确认导入</button>
+            <button id="cancelImportCsvBtn">取消</button>
+          </div>
+        </div>
+
+        <div class="portfolio-section">
+          <h2>当前股票持仓</h2>
+          <table class="data-table" id="holdingsTable">
+            <thead>
+              <tr>
+                <th>证券代码</th>
+                <th>持仓总股数</th>
+                <th>今日可卖股数 (T+1)</th>
+                <th>成本均价</th>
+                <th>最新价</th>
+                <th>最新市值</th>
+                <th>浮动盈亏</th>
+                <th>盈亏比例</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="holdingsBody">
+              <tr><td colspan="9" class="muted text-center">暂无持仓</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="portfolio-section" style="margin-top:24px;">
+          <h2>成交流水明细</h2>
+          <table class="data-table" id="fillsTable">
+            <thead>
+              <tr>
+                <th>成交时间</th>
+                <th>证券代码</th>
+                <th>方向</th>
+                <th>成交数量</th>
+                <th>成交均价</th>
+                <th>佣金</th>
+                <th>印花税</th>
+                <th>过户费</th>
+                <th>流水编号</th>
+              </tr>
+            </thead>
+            <tbody id="fillsBody">
+              <tr><td colspan="9" class="muted text-center">暂无成交流水</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- BACKTEST -->
+      <section id="backtest" hidden class="backtest-pane">
+        <div class="heading">
+          <div>
+            <h1>A 股组合回测引擎</h1>
+            <p>T+1 撮合机制、一字涨跌停拦截、停牌顺延与 100 股整手定仓校验</p>
+          </div>
+          <div class="actions">
+            <button id="runBacktestBtn" class="primary">运行组合回测</button>
+          </div>
+        </div>
+
+        <div class="backtest-controls-card">
+          <div class="controls-row">
+            <div>
+              <label>初始资金 (元)</label>
+              <input type="number" id="btInitCash" value="1000000" step="100000">
+            </div>
+            <div>
+              <label>最大持仓只数</label>
+              <input type="number" id="btMaxPos" value="5" min="1" max="50">
+            </div>
+            <div>
+              <label>止损比例</label>
+              <input type="number" id="btStopLoss" value="0.08" step="0.01">
+            </div>
+            <div>
+              <label>止盈比例</label>
+              <input type="number" id="btTakeProfit" value="0.20" step="0.01">
+            </div>
+            <div>
+              <label>最大持仓天数</label>
+              <input type="number" id="btHoldDays" value="20" min="1" max="250">
+            </div>
+            <div>
+              <label>策略规则模型</label>
+              <select id="btStrategyChoice">
+                <option value="breakout">突破 20 日前高放量策略</option>
+                <option value="ma_cross">均线金叉 (MA5 > MA20)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="btKpiGrid" style="margin-top:16px;">
+          <div class="kpi-card">
+            <label>累计收益率</label>
+            <strong id="btTotalReturn">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>年化收益率</label>
+            <strong id="btAnnualReturn">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>最大回撤 (MDD)</label>
+            <strong id="btMaxDrawdown">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>夏普比率 (Sharpe)</label>
+            <strong id="btSharpe">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>交易胜率</label>
+            <strong id="btWinRate">—</strong>
+          </div>
+          <div class="kpi-card">
+            <label>总成交笔数</label>
+            <strong id="btTotalTrades">—</strong>
+          </div>
+        </div>
+
+        <div class="backtest-charts" style="margin-top:20px;">
+          <div class="card-head">
+            <h3>组合净值曲线 (NAV)</h3>
+          </div>
+          <canvas id="btNavCanvas" height="240"></canvas>
+        </div>
+
+        <div class="portfolio-section" style="margin-top:24px;">
+          <h2>逐笔交易成交日志</h2>
+          <table class="data-table" id="btTradesTable">
+            <thead>
+              <tr>
+                <th>标的代码</th>
+                <th>买入日期</th>
+                <th>买入价</th>
+                <th>卖出日期</th>
+                <th>卖出价</th>
+                <th>股数</th>
+                <th>盈亏金额</th>
+                <th>盈亏比例</th>
+                <th>持仓天数</th>
+                <th>出场原因</th>
+              </tr>
+            </thead>
+            <tbody id="btTradesBody">
+              <tr><td colspan="10" class="muted text-center">暂无回测结果，请点击「运行组合回测」</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- REVIEW -->
+      <section id="review" hidden class="review-pane">
+        <div class="heading">
+          <div>
+            <h1>复盘与交易日志</h1>
+            <p>闭环归因：策略信号 vs 交易计划 vs 实际成交，并由 AI 生成结构化复盘草稿</p>
+          </div>
+          <div class="actions">
+            <button id="aiDraftReviewBtn" class="primary">生成 AI 复盘草稿</button>
+            <button id="saveJournalBtn">保存今日复盘</button>
+          </div>
+        </div>
+
+        <div class="review-grid">
+          <div class="review-col-left">
+            <h3>当日执行归因三联对照</h3>
+            <div class="attribution-cards" id="attrCardsContainer">
+              <div class="attr-card">
+                <h4>1. 策略信号命中</h4>
+                <div id="attrSignalsList" class="attr-content">暂无当日信号</div>
+              </div>
+              <div class="attr-card">
+                <h4>2. 对应交易计划</h4>
+                <div id="attrPlansList" class="attr-content">暂无交易计划</div>
+              </div>
+              <div class="attr-card">
+                <h4>3. 实际成交流水</h4>
+                <div id="attrFillsList" class="attr-content">暂无实盘成交</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="review-col-right">
+            <h3>复盘笔记与 AI 建议</h3>
+            <textarea id="journalContent" class="journal-editor" placeholder="在此记录今日复盘心得、市场情绪观察与执行纪律反思…" rows="12"></textarea>
+            <div id="aiEvidenceBox" class="ai-evidence-box" hidden>
+              <h4>AI 证据卡片</h4>
+              <div id="aiEvidenceList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <p id="feedback" role="status" aria-live="polite"></p>
     </main>
     <script>
       // WORKBENCH_JS
       // RESEARCH_JS
+      // SKILLS_JS
       // STUDIO_JS
     </script>
   </body>

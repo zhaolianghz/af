@@ -1,4 +1,5 @@
 use super::*;
+use crate::lab::pattern::Pattern;
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -7,6 +8,7 @@ struct Frozen {
     pool: Value,
     strategy: Value,
     members: Vec<String>,
+    membership: Option<Membership>,
     calendar: Vec<String>,
     first: usize,
     last: usize,
@@ -37,7 +39,13 @@ impl Frozen {
             Some("partial") => false,
             _ => bail!("请选择严格覆盖或仅计算完整样本"),
         };
+        let membership = pool
+            .get("membership")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()?;
         Ok(Self {
+            membership,
             dataset,
             pool,
             strategy,
@@ -71,7 +79,9 @@ pub fn describe(db: &Connection, ctx: &Value) -> Result<Value> {
 }
 
 pub fn check(db: &Connection, ctx: &Value, rules: &Value) -> Result<Value> {
-    evaluate(db, ctx, parse_rules(rules)?, false, &|| Ok(()))
+    evaluate(db, ctx, Rule::Project(parse_rules(rules)?), false, &|| {
+        Ok(())
+    })
 }
 
 pub fn replay(
@@ -80,7 +90,23 @@ pub fn replay(
     rules: &Value,
     cancel: &dyn Fn() -> Result<()>,
 ) -> Result<Value> {
-    evaluate(db, ctx, parse_rules(rules)?, true, cancel)
+    evaluate(db, ctx, Rule::Project(parse_rules(rules)?), true, cancel)
+}
+
+#[derive(Clone, Copy)]
+enum Rule {
+    Project(BreakoutRules),
+    Named(Pattern, bool),
+}
+
+pub(in crate::lab) fn run_pattern(
+    db: &Connection,
+    ctx: &Value,
+    method: Pattern,
+    hits_only: bool,
+    cancel: &dyn Fn() -> Result<()>,
+) -> Result<Value> {
+    evaluate(db, ctx, Rule::Named(method, hits_only), true, cancel)
 }
 
 #[derive(Clone, Copy)]
@@ -287,40 +313,133 @@ fn signal(
     )
 }
 
+#[derive(Default, Serialize)]
+struct FollowUpCounts {
+    observed: usize,
+    pending: usize,
+    suspended: usize,
+    gap: usize,
+    above_reference: usize,
+}
+
+fn follow_up(
+    tape: &[Cell],
+    dates: &[String],
+    pos: usize,
+    offset: usize,
+    close: f64,
+    reference: f64,
+    counts: &mut FollowUpCounts,
+) -> Value {
+    let index = pos + offset;
+    let Some(cell) = tape.get(index) else {
+        counts.pending += 1;
+        return json!({"status":"pending"});
+    };
+    match cell {
+        Cell::Missing => {
+            counts.gap += 1;
+            json!({"status":"gap","date":dates[index]})
+        }
+        Cell::Suspended(_) => {
+            counts.suspended += 1;
+            json!({"status":"suspended","date":dates[index]})
+        }
+        Cell::Observed(bar) => {
+            counts.observed += 1;
+            counts.above_reference += usize::from(bar.close > reference);
+            json!({"status":"observed","date":dates[index],"close":bar.close,
+            "change":bar.close/close-1.0,"above_reference":bar.close>reference})
+        }
+    }
+}
+
 fn evaluate(
     db: &Connection,
     ctx: &Value,
-    rules: BreakoutRules,
+    rule: Rule,
     signals: bool,
     cancel: &dyn Fn() -> Result<()>,
 ) -> Result<Value> {
     cancel()?;
     let frozen = Frozen::load(db, ctx)?;
-    let warm = frozen.first.saturating_sub(rules.lookback());
+    let lookback = match rule {
+        Rule::Project(r) => r.lookback(),
+        Rule::Named(p, _) => p.lookback(),
+    };
+    let warm = frozen.first.saturating_sub(lookback);
     let days = &frozen.calendar[warm..=frozen.last];
-    let tapes = read_tapes(db, &frozen, warm, cancel)?;
+    let mut tapes = read_tapes(db, &frozen, warm, cancel)?;
+    if matches!(rule, Rule::Named(..)) {
+        for cell in tapes.iter_mut().flatten() {
+            if matches!(cell, Cell::Suspended(_)) {
+                *cell = Cell::Suspended(None);
+            }
+        }
+    }
     let mut totals = Coverage::default();
     let mut timeline = Vec::new();
+    let mut t1 = FollowUpCounts::default();
+    let mut t5 = FollowUpCounts::default();
     let mut issues = Vec::new();
-    let mut history = Vec::with_capacity(rules.lookback());
+    let mut history = Vec::with_capacity(lookback);
     for pos in frozen.first - warm..days.len() {
         cancel()?;
-        let mut cov = Coverage {
-            total: tapes.len(),
-            ..Coverage::default()
-        };
+        let mut cov = Coverage::default();
         let mut hits = 0;
         let mut rows = Vec::new();
         for (tape, symbol) in tapes.iter().zip(&frozen.members) {
-            match window(tape, pos, days, rules.lookback()) {
+            if let Some(periods) = &frozen.membership
+                && !periods[symbol].iter().any(|(start, end)| {
+                    start <= &days[pos] && end.as_ref().is_none_or(|end| &days[pos] < end)
+                })
+            {
+                continue;
+            }
+            cov.total += 1;
+            match window(tape, pos, days, lookback) {
                 Ok((today, past)) => {
                     cov.valid += 1;
                     if signals {
                         history.clear();
                         history.extend(past.iter().filter_map(|c| c.historic()));
-                        let (hit, row) = signal(symbol, today, &history, rules, days, pos);
+                        let (hit, row) = match rule {
+                            Rule::Project(rules) => {
+                                signal(symbol, today, &history, rules, days, pos)
+                            }
+                            Rule::Named(method, _) => {
+                                let (hit, mut row) = method.signal(symbol, today, &history);
+                                row["window_start"] = json!(days[pos - lookback]);
+                                row["previous_date"] = json!(days[pos - 1]);
+                                if hit {
+                                    let reference =
+                                        row["reference"].as_f64().context("缺少信号参考价")?;
+                                    row["t1"] = follow_up(
+                                        tape,
+                                        days,
+                                        pos,
+                                        1,
+                                        today.close,
+                                        reference,
+                                        &mut t1,
+                                    );
+                                    row["t5"] = follow_up(
+                                        tape,
+                                        days,
+                                        pos,
+                                        5,
+                                        today.close,
+                                        reference,
+                                        &mut t5,
+                                    );
+                                }
+                                (hit, row)
+                            }
+                        };
                         hits += usize::from(hit);
-                        rows.push(row);
+                        if hit || !matches!(rule, Rule::Named(_, true)) {
+                            rows.push(row);
+                        }
                     }
                 }
                 Err(issue) => {
@@ -330,11 +449,18 @@ fn evaluate(
                         _ => cov.gap += 1,
                     }
                     if signals && frozen.strict && issue.status == "gap" {
-                        bail!("等待行情：{symbol} {}，{}", days[pos], issue.reason);
+                        if matches!(rule, Rule::Project(_)) {
+                            bail!("等待行情：{symbol} {}，{}", days[pos], issue.reason);
+                        }
+                        if issues.is_empty() {
+                            issues.push(json!({"symbol":symbol,"date":days[pos],"status":"gap","reason":issue.reason}));
+                        }
                     }
                     let row = issue.row(&days[pos], symbol);
                     if signals {
-                        rows.push(row);
+                        if !matches!(rule, Rule::Named(_, true)) {
+                            rows.push(row);
+                        }
                     } else {
                         issues.push(row);
                     }
@@ -350,7 +476,24 @@ fn evaluate(
         }
     }
     let mut out = frozen.provenance(ctx);
-    out["rules"] = json!(rules);
+    match rule {
+        Rule::Project(rules) => out["rules"] = json!(rules),
+        Rule::Named(method, _) => {
+            out["hits_only"] = json!(matches!(rule, Rule::Named(_, true)));
+            out["pattern"] = json!(method.title());
+            out["pattern_version"] = json!(1);
+            out["reference_label"] = json!(match method {
+                Pattern::VolumeBreakout => "突破前高",
+                Pattern::QuietPullback => "回踩日收盘",
+            });
+            out["performance"] = crate::lab::pattern::performance(&timeline);
+            out["follow_up"] = json!({"t1":t1,"t5":t5});
+            out["issues"] = json!(issues);
+            // The project's parameterized breakout template is not the evaluated rule.
+            out.as_object_mut().unwrap().remove("strategy_name");
+            out.as_object_mut().unwrap().remove("strategy_version");
+        }
+    }
     out["partial"] = json!(totals.short > 0 || totals.gap > 0);
     out["waiting"] = json!(frozen.strict && totals.gap > 0);
     out["coverage"] = json!(totals);

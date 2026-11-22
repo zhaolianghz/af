@@ -97,7 +97,14 @@ pub(super) fn run(db: &mut Connection, dir: &Path, a: &Value) -> Result<Value> {
     let origin = a["origin"].as_str().unwrap_or("manual");
     if !matches!(
         origin,
-        "manual" | "workflow" | "chat" | "workbench" | "strategy" | "assistant" | "editor"
+        "manual"
+            | "workflow"
+            | "chat"
+            | "workbench"
+            | "strategy"
+            | "assistant"
+            | "editor"
+            | "online"
     ) {
         bail!("未知的研究触发入口");
     }
@@ -392,7 +399,7 @@ fn drive(db: &mut Connection, dir: &Path, id: i64, ready: Ready) -> Result<()> {
                 return finish(db, dir, id, Some(&n.id), status, &e.to_string());
             }
         };
-        let waiting = n.tool == "check" && out["waiting"] == true;
+        let waiting = out["waiting"] == true;
         let s = artifacts::summary(&n.tool, &out);
         partial |= s["partial"] == true;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -492,6 +499,17 @@ fn execute(
     let input = |port: &str| artifact(db, id, &n.inputs[port]);
     match n.tool.as_str() {
         "load" => data::describe(db, context),
+        "volume-breakout" | "quiet-pullback" => {
+            let pattern =
+                crate::lab::pattern::Pattern::from_tool(&n.tool).context("未知选股心法")?;
+            data::run_pattern(
+                db,
+                &input("data")?["context"],
+                pattern,
+                n.params["hits_only"] == true,
+                poll,
+            )
+        }
         "check" => {
             let loaded = input("data")?;
             let mut ctx = loaded["context"].clone();
@@ -596,7 +614,7 @@ pub(super) fn get(db: &Connection, id: i64) -> Result<Value> {
 }
 
 pub(super) fn list(db: &Connection, a: &Value) -> Result<Value> {
-    let mut stmt=db.prepare(&format!("SELECT {BRIEF} FROM lab_runs WHERE
+    let mut stmt=db.prepare(&format!("SELECT {BRIEF},EXISTS(SELECT 1 FROM lab_steps s WHERE s.run=lab_runs.id AND s.tool='replay' AND s.status='success') FROM lab_runs WHERE
         (?1 IS NULL OR (?1 BETWEEN first_day AND last_day)) AND (?2 IS NULL OR strategy=?2 OR EXISTS
         (SELECT 1 FROM json_each(plan,'$.nodes') n WHERE json_extract(n.value,'$.params.strategy')=?2)) AND
         (?3 IS NULL OR source=?3) AND (?4 IS NULL OR status=?4) AND (?5 IS NULL OR origin=?5)
@@ -613,7 +631,11 @@ pub(super) fn list(db: &Connection, a: &Value) -> Result<Value> {
                 a["limit"].as_i64().unwrap_or(100).clamp(1, 1000),
                 a["offset"].as_i64().unwrap_or(0).max(0)
             ],
-            row,
+            |r| {
+                let mut item = row(r)?;
+                item["has_replay"] = json!(r.get::<_, bool>(20)?);
+                Ok(item)
+            },
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({"runs":runs}))
@@ -671,7 +693,7 @@ fn choose_node(
         bail!("仅已完成的研究可以比较或导出");
     }
     db.query_row("SELECT node,tool FROM lab_steps WHERE run=?1 AND status='success' AND (?2 IS NULL OR node=?2)
-        AND (tool='replay' OR (?3=0 AND tool IN ('report','compare')))
+        AND (tool='replay' OR (?3=0 AND tool IN ('report','compare','volume-breakout','quiet-pullback')))
         ORDER BY CASE tool WHEN 'report' THEN 1 WHEN 'compare' THEN 2 ELSE 3 END,ordinal DESC LIMIT 1",
         params![id,explicit,replay_only],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.context("请选择已完成的回放、比较或摘要节点")
 }

@@ -11,6 +11,7 @@ mod flows;
 mod graph;
 mod jobs;
 mod schedules;
+mod skills;
 #[cfg(test)]
 mod tests;
 
@@ -61,8 +62,16 @@ pub fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+pub(super) use skills::named_screens;
+
 pub fn template(kind: &str, context: &Value) -> Value {
     graph::template(kind, context)
+}
+
+pub(super) fn frozen_screen_plan(db: &Connection, ctx: &Value) -> Result<String> {
+    Ok(serde_json::to_string(
+        &graph::ready(db, &template("screen", ctx))?.plan,
+    )?)
 }
 
 /// Compare graph inputs after WebView numeric and optional-slot normalization.
@@ -79,10 +88,18 @@ pub(super) fn same_plan(db: &Connection, left: &Value, right: &Value) -> bool {
 pub fn call(db: &mut Connection, dir: &Path, op: &str, a: &Value) -> Result<Value> {
     jobs::recover(db, dir)?;
     match op {
+        "skill.list" => Ok(json!({"skills":skills::catalog()})),
+        "skill.plan" => {
+            let plan = skills::plan(db, a)?;
+            Ok(serde_json::to_value(graph::ready(db, &plan)?.plan)?)
+        }
+        "skill.run" => skills::run(db, dir, a),
         "engine.catalog" => Ok(json!({"tools":graph::catalog()})),
         "engine.template" => {
             let kind = string(a, "kind")?;
-            if !matches!(kind, "screen" | "compare" | "explain") {
+            if !matches!(kind, "screen" | "compare" | "explain")
+                && super::pattern::Pattern::from_tool(kind).is_none()
+            {
                 bail!("从盘后筛选、参数比较、个股复盘中选择模板");
             }
             let mut plan = graph::template(kind, &a["context"]);

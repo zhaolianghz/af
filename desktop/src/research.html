@@ -121,6 +121,17 @@
     </div>
   </article>
 </section>
+<section id="skills" hidden class="lab-page">
+  <div class="heading">
+    <div><h1>策略中心</h1><p id="skillContext"></p></div>
+    <button id="skillRules">管理选股规则</button>
+  </div>
+  <div id="skillCatalog"></div>
+  <section id="projectSkills">
+    <div class="panelhead"><h2>项目已发布技能</h2><button id="skillFlows">编排工作流</button></div>
+    <div id="publishedSkills"></div>
+  </section>
+</section>
 <section id="strategy" hidden class="lab-page">
   <div class="heading">
     <div>
@@ -134,6 +145,11 @@
       <h2>放量突破</h2>
       <span class="tag" id="strategyStatus"></span>
     </div>
+    <div class="formline">
+      <label>研究模板<select id="strategyTemplate"></select></label>
+      <button id="createTemplateDraft">从模板新建草稿</button>
+    </div>
+    <p id="templateIdea"></p>
     <div class="formline">
       <label>策略版本<select id="strategyChoice"></select></label
       ><label>名称<input id="strategyName" maxlength="80" /></label>

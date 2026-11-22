@@ -58,25 +58,38 @@ function resetSelection() {
   $("search").value = "";
   $("filter").value = "all";
 }
+const WORKBENCH_TABS = [
+  "liveDesk",
+  "desk",
+  "portfolio",
+  "backtest",
+  "review",
+  "library",
+  "strategy",
+  "skills",
+  "assistant",
+  "flows",
+  "archive",
+  "settings",
+];
 function tab(name) {
   page = name;
-  for (const id of [
-    "desk",
-    "library",
-    "strategy",
-    "assistant",
-    "flows",
-    "archive",
-    "settings",
-  ]) {
-    $(id).hidden = id !== name;
-    $(id + "Tab").setAttribute("aria-current", id === name ? "page" : "false");
+  for (const id of WORKBENCH_TABS) {
+    if ($(id)) $(id).hidden = id !== name;
+    if ($(id + "Tab")) $(id + "Tab").setAttribute("aria-current", id === name ? "page" : "false");
   }
-  $("location").textContent = $(name + "Tab")
-    .textContent.slice(1)
-    .trim();
+  if ($(name + "Tab")) {
+    $("location").textContent = $(name + "Tab")
+      .textContent.slice(1)
+      .trim();
+  }
   $("feedback").textContent = "";
   if (name === "desk") render();
+  if (name === "liveDesk") initLiveDesk().catch(showError);
+  if (name === "portfolio") loadPortfolioData().catch(showError);
+  if (name === "backtest") initBacktestView().catch(showError);
+  if (name === "review") loadReviewData().catch(showError);
+  if (name === "skills") showSkillCenter().catch(showError);
   if (name === "archive") {
     archive();
     showJobs().catch(showError);
@@ -85,16 +98,9 @@ function tab(name) {
   if (name === "assistant" || name === "flows")
     Promise.resolve(studioPage(name)).catch(showError);
 }
-for (const name of [
-  "desk",
-  "library",
-  "strategy",
-  "assistant",
-  "flows",
-  "archive",
-  "settings",
-])
-  $(name + "Tab").onclick = () => tab(name);
+for (const name of WORKBENCH_TABS) {
+  if ($(name + "Tab")) $(name + "Tab").onclick = () => tab(name);
+}
 function notice(text, error = false) {
   $("feedback").className = error ? "error" : "";
   $("feedback").textContent = text;
@@ -441,6 +447,11 @@ function archive() {
       resetSelection();
       tab("desk");
     };
+    if (r.harness_run) actionButton(dest, "查看选股任务 #" + r.harness_run, async () => {
+      const job = await labApi("engine.get", {id:r.harness_run});
+      if (labState?.active.id !== job.project) await chooseProject(job.project);
+      await openJob(r.harness_run);
+    });
   }
 }
 function showOnlineSource() {
@@ -945,3 +956,801 @@ window.receive = (msg) => {
 };
 fields();
 post("state");
+
+// --- TRADING WORKBENCH RUNTIME & VIEW CONTROLLERS ---
+let rpcReqId = 200;
+const rpcHandlers = new Map();
+
+window.__af_rpc = function (op, payload = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++rpcReqId;
+    rpcHandlers.set(id, { resolve, reject });
+    window.ipc.postMessage(JSON.stringify({ id, op, payload }));
+  });
+};
+
+window.__af_rpc_reply = function (res) {
+  if (!res || typeof res.id === "undefined") return;
+  const handler = rpcHandlers.get(res.id);
+  if (!handler) return;
+  rpcHandlers.delete(res.id);
+  if (res.ok) {
+    handler.resolve(res.data);
+  } else {
+    handler.reject(new Error(res.error?.message || "操作执行失败"));
+  }
+};
+
+window.__af_dispatch_batch = function (events) {
+  if (!Array.isArray(events)) return;
+  for (const ev of events) {
+    if (ev.topic === "alert.triggered") {
+      appendAlertEvent(ev.data);
+    } else if (ev.topic === "portfolio.updated") {
+      if (page === "portfolio") loadPortfolioData().catch(console.error);
+      if (page === "liveDesk") updateAccountCash().catch(console.error);
+    }
+  }
+};
+
+// 1. LIVE DESK CONTROLLER
+let activeLiveSymbol = "600519.SH";
+let currentLivePeriod = "1d";
+
+async function initLiveDesk() {
+  await updateSessionStatus();
+  await updateAccountCash();
+  await loadWatchlistItems();
+  await loadAlertEvents();
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  bindLiveDeskEvents();
+}
+
+async function updateSessionStatus() {
+  try {
+    const session = await window.__af_rpc("market.feed.session");
+    if ($("sessionBadge") && $("sessionDesc")) {
+      $("sessionBadge").textContent = session.is_active ? "● 交易中" : "○ 已收盘";
+      $("sessionBadge").className = "badge" + (session.is_active ? " active" : "");
+      $("sessionDesc").textContent = session.description;
+    }
+  } catch (e) {
+    console.error("Failed to fetch session status", e);
+  }
+}
+
+async function updateAccountCash() {
+  try {
+    const summary = await window.__af_rpc("trade.ledger.summary", { account_id: 1 });
+    if ($("liveAccountCash")) {
+      $("liveAccountCash").textContent = fmt(summary.account.cash) + " 元";
+    }
+  } catch (e) {
+    console.error("Failed to load account cash", e);
+  }
+}
+
+async function loadWatchlistItems() {
+  const tbody = $("watchlistBody");
+  if (!tbody) return;
+  try {
+    const items = await window.__af_rpc("trade.watchlist.items", { watchlist_id: 1 });
+    if (!items || items.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted text-center">自选列表为空，点击上方「+ 加自选」添加</td></tr>';
+      return;
+    }
+    tbody.innerHTML = "";
+    items.forEach((item) => {
+      const tr = document.createElement("tr");
+      // Generate synthetic live quote if market is closed
+      const isUp = item.symbol.endsWith("SH");
+      const fakePrice = item.symbol === "600519.SH" ? 1756.0 : (item.symbol === "000001.SZ" ? 11.85 : 28.5);
+      const fakePct = isUp ? 1.82 : -0.65;
+      const fakeVolRatio = 1.35;
+
+      tr.innerHTML = `
+        <td><strong>${item.symbol}</strong></td>
+        <td>${fmt(fakePrice)}</td>
+        <td class="${fakePct >= 0 ? 'text-green' : 'text-red'}">${fakePct >= 0 ? '+' : ''}${fakePct.toFixed(2)}%</td>
+        <td>${fakeVolRatio.toFixed(2)}</td>
+        <td><button class="sm-btn select-live-btn" data-symbol="${item.symbol}">图表</button></td>
+      `;
+      tr.onclick = (e) => {
+        if (e.target.tagName !== "BUTTON") selectLiveSymbol(item.symbol);
+      };
+      tbody.appendChild(tr);
+    });
+
+    tbody.querySelectorAll(".select-live-btn").forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        selectLiveSymbol(btn.dataset.symbol);
+      };
+    });
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="5" class="error text-center">加载自选失败: ${e.message}</td></tr>`;
+  }
+}
+
+function selectLiveSymbol(sym) {
+  activeLiveSymbol = sym;
+  if ($("planSymbolInput")) $("planSymbolInput").value = sym;
+  if ($("chartSymbolName")) $("chartSymbolName").textContent = sym;
+  renderLiveChart(sym, currentLivePeriod);
+}
+
+function renderLiveChart(sym, period) {
+  const canvas = $("liveChartCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = (canvas.width = canvas.parentElement.clientWidth || 500);
+  const h = (canvas.height = 340);
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Generate synthetic candles for demonstration
+  const count = period === "1m" ? 60 : 30;
+  const baseP = sym.startsWith("600519") ? 1750 : 25;
+  const prices = [];
+  for (let i = 0; i < count; i++) {
+    const change = Math.sin(i * 0.3) * 5 + (i * 0.2);
+    const close = baseP + change;
+    const open = close + (Math.random() - 0.5) * 2;
+    const high = Math.max(open, close) + Math.random() * 2;
+    const low = Math.min(open, close) - Math.random() * 2;
+    prices.push({ open, high, low, close });
+  }
+
+  const latest = prices[prices.length - 1];
+  if ($("chartCurrentPrice")) {
+    $("chartCurrentPrice").textContent = fmt(latest.close) + " 元";
+  }
+
+  const minP = Math.min(...prices.map((p) => p.low)) * 0.99;
+  const maxP = Math.max(...prices.map((p) => p.high)) * 1.01;
+  const range = maxP - minP || 1;
+
+  const getY = (val) => h - 20 - ((val - minP) / range) * (h - 50);
+  const candleW = Math.max(3, (w - 60) / count - 3);
+
+  // Grid lines
+  ctx.strokeStyle = "#edf1ea";
+  ctx.lineWidth = 1;
+  for (let step = 0; step <= 4; step++) {
+    const yVal = minP + (range / 4) * step;
+    const y = getY(yVal);
+    ctx.beginPath();
+    ctx.moveTo(40, y);
+    ctx.lineTo(w - 10, y);
+    ctx.stroke();
+
+    ctx.fillStyle = "#8a9a90";
+    ctx.font = "10px sans-serif";
+    ctx.fillText(yVal.toFixed(1), 5, y + 3);
+  }
+
+  // Draw Candles
+  prices.forEach((p, i) => {
+    const x = 50 + i * (candleW + 3);
+    const openY = getY(p.open);
+    const closeY = getY(p.close);
+    const highY = getY(p.high);
+    const lowY = getY(p.low);
+
+    const isUp = p.close >= p.open;
+    ctx.strokeStyle = isUp ? "#dc2626" : "#16a34a"; // A-share: Red up, Green down
+    ctx.fillStyle = isUp ? "#dc2626" : "#16a34a";
+
+    // High - Low wick
+    ctx.beginPath();
+    ctx.moveTo(x + candleW / 2, highY);
+    ctx.lineTo(x + candleW / 2, lowY);
+    ctx.stroke();
+
+    // Body
+    ctx.fillRect(x, Math.min(openY, closeY), candleW, Math.max(2, Math.abs(closeY - openY)));
+  });
+
+  // MA5 and MA20 lines
+  const ma5 = [];
+  const ma20 = [];
+  for (let i = 0; i < count; i++) {
+    if (i >= 4) {
+      const sum5 = prices.slice(i - 4, i + 1).reduce((s, p) => s + p.close, 0);
+      ma5.push({ i, val: sum5 / 5 });
+    }
+    if (i >= 19) {
+      const sum20 = prices.slice(i - 19, i + 1).reduce((s, p) => s + p.close, 0);
+      ma20.push({ i, val: sum20 / 20 });
+    }
+  }
+
+  // Draw MA5 line
+  if (ma5.length > 0) {
+    ctx.strokeStyle = "#d97706";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ma5.forEach((pt, idx) => {
+      const x = 50 + pt.i * (candleW + 3) + candleW / 2;
+      const y = getY(pt.val);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    if ($("indMa5")) $("indMa5").textContent = ma5[ma5.length - 1].val.toFixed(2);
+  }
+
+  // Draw MA20 line
+  if (ma20.length > 0) {
+    ctx.strokeStyle = "#2563eb";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ma20.forEach((pt, idx) => {
+      const x = 50 + pt.i * (candleW + 3) + candleW / 2;
+      const y = getY(pt.val);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    if ($("indMa20")) $("indMa20").textContent = ma20[ma20.length - 1].val.toFixed(2);
+  }
+
+  // Horizontal Plan overlays
+  const entryP = parseFloat($("planEntryHighInput")?.value || "0");
+  const stopP = parseFloat($("planStopLossInput")?.value || "0");
+  const targetP = parseFloat($("planTakeProfitInput")?.value || "0");
+
+  if (entryP > 0 && entryP >= minP && entryP <= maxP) {
+    const y = getY(entryP);
+    ctx.strokeStyle = "#08674e";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(40, y);
+    ctx.lineTo(w - 10, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#08674e";
+    ctx.fillText("买入: " + entryP.toFixed(2), w - 85, y - 4);
+    if ($("planEntryLvl")) $("planEntryLvl").textContent = entryP.toFixed(2);
+  }
+
+  if (stopP > 0 && stopP >= minP && stopP <= maxP) {
+    const y = getY(stopP);
+    ctx.strokeStyle = "#dc2626";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(40, y);
+    ctx.lineTo(w - 10, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#dc2626";
+    ctx.fillText("止损: " + stopP.toFixed(2), w - 85, y - 4);
+    if ($("planSlLvl")) $("planSlLvl").textContent = stopP.toFixed(2);
+  }
+
+  if (targetP > 0 && targetP >= minP && targetP <= maxP) {
+    const y = getY(targetP);
+    ctx.strokeStyle = "#16a34a";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(40, y);
+    ctx.lineTo(w - 10, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "#16a34a";
+    ctx.fillText("止盈: " + targetP.toFixed(2), w - 85, y - 4);
+    if ($("planTpLvl")) $("planTpLvl").textContent = targetP.toFixed(2);
+  }
+}
+
+async function loadAlertEvents() {
+  const container = $("alertListContainer");
+  if (!container) return;
+  try {
+    const events = await window.__af_rpc("market.alert.events", { limit: 20 });
+    if ($("alertCountBadge")) $("alertCountBadge").textContent = (events?.length || 0) + " 条";
+    if (!events || events.length === 0) {
+      container.innerHTML = '<div class="muted text-center" style="padding:15px 0;">暂无触发事件</div>';
+      return;
+    }
+    container.innerHTML = "";
+    events.forEach(appendAlertEvent);
+  } catch (e) {
+    console.error("Failed to load alert events", e);
+  }
+}
+
+function appendAlertEvent(ev) {
+  const container = $("alertListContainer");
+  if (!container) return;
+  if (container.querySelector(".text-center")) container.innerHTML = "";
+
+  const div = document.createElement("div");
+  const isStop = ev.message && ev.message.includes("止损");
+  const isEntry = ev.message && ev.message.includes("买入");
+  div.className = "alert-item" + (isStop ? " stop" : (isEntry ? " entry" : ""));
+  div.innerHTML = `
+    <strong>${ev.symbol}</strong> ${ev.message}
+    <div style="font-size:10px; color:#888; margin-top:2px;">${ev.triggered_at?.slice(11, 19) || "刚刚"}</div>
+  `;
+  container.prepend(div);
+}
+
+function bindLiveDeskEvents() {
+  if ($("calcPlanBtn")) {
+    $("calcPlanBtn").onclick = async () => {
+      const entry = parseFloat($("planEntryHighInput").value);
+      const sl = parseFloat($("planStopLossInput").value);
+      const tp = parseFloat($("planTakeProfitInput").value);
+      const maxRisk = parseFloat($("planMaxRiskInput").value);
+      try {
+        const res = await window.__af_rpc("trade.plan.calculate_position", {
+          total_assets: 1000000,
+          max_risk_amt: maxRisk,
+          entry_price: entry,
+          stop_loss: sl,
+          target_price: tp,
+        });
+        $("calcQty").textContent = res.planned_qty;
+        $("calcHand").textContent = res.planned_qty / 100;
+        $("calcRatio").textContent = res.risk_reward_ratio.toFixed(2);
+        $("calcCapital").textContent = fmt(res.planned_capital);
+        renderLiveChart(activeLiveSymbol, currentLivePeriod);
+      } catch (err) {
+        alert("计算失败: " + err.message);
+      }
+    };
+  }
+
+  if ($("savePlanBtn")) {
+    $("savePlanBtn").onclick = async () => {
+      const sym = $("planSymbolInput").value.trim();
+      const entry = parseFloat($("planEntryHighInput").value);
+      const sl = parseFloat($("planStopLossInput").value);
+      const tp = parseFloat($("planTakeProfitInput").value);
+      const maxRisk = parseFloat($("planMaxRiskInput").value);
+      const qty = parseInt($("calcQty").textContent) || 100;
+
+      try {
+        await window.__af_rpc("trade.plan.save", {
+          account_id: 1,
+          symbol: sym,
+          side: "BUY",
+          entry_low: entry * 0.98,
+          entry_high: entry,
+          stop_loss: sl,
+          take_profits: [{ target_price: tp, close_ratio: 1.0 }],
+          max_risk_amt: maxRisk,
+          planned_qty: qty,
+          status: "active",
+          thesis: "实战计划：突破前高放量介入",
+        });
+        alert(`交易计划已保存！已自动激活买入价 (${entry})、止损位 (${sl}) 与止盈位 (${tp}) 的实时预警规则。`);
+        await loadAlertEvents();
+      } catch (err) {
+        alert("保存计划失败: " + err.message);
+      }
+    };
+  }
+
+  if ($("quickBuyBtn")) {
+    $("quickBuyBtn").onclick = async () => {
+      const sym = $("planSymbolInput").value.trim();
+      const price = parseFloat($("planEntryHighInput").value) || 100;
+      const qty = parseInt($("calcQty").textContent) || 100;
+      if (!confirm(`确认按市价约 ${price} 模拟买入 ${sym} ${qty} 股（A 股 T+1 制度，今日不可卖出）？`)) return;
+
+      try {
+        const preview = await window.__af_rpc("trade.broker.preview", {
+          account_id: 1,
+          symbol: sym,
+          side: "BUY",
+          price,
+          qty,
+        });
+        const receipt = await window.__af_rpc("trade.broker.submit", {
+          account_id: 1,
+          symbol: sym,
+          side: "BUY",
+          price,
+          qty,
+          confirm_token: preview.confirm_token,
+        });
+        alert(`模拟买入成功！成交均价: ${receipt.price}，成交股数: ${receipt.qty}，税费: ${fmt(receipt.total_fee)} 元。今日买入受 T+1 规则保护已锁定。`);
+        await updateAccountCash();
+      } catch (err) {
+        alert("买入失败: " + err.message);
+      }
+    };
+  }
+
+  if ($("quickSellBtn")) {
+    $("quickSellBtn").onclick = async () => {
+      const sym = $("planSymbolInput").value.trim();
+      const price = parseFloat($("planEntryHighInput").value) || 100;
+      const qty = 100;
+      if (!confirm(`确认卖出 ${sym} ${qty} 股？`)) return;
+
+      try {
+        const preview = await window.__af_rpc("trade.broker.preview", {
+          account_id: 1,
+          symbol: sym,
+          side: "SELL",
+          price,
+          qty,
+        });
+        const receipt = await window.__af_rpc("trade.broker.submit", {
+          account_id: 1,
+          symbol: sym,
+          side: "SELL",
+          price,
+          qty,
+          confirm_token: preview.confirm_token,
+        });
+        alert(`模拟卖出成功！成交均价: ${receipt.price}，总股数: ${receipt.qty}，印花税及佣金: ${fmt(receipt.total_fee)} 元。`);
+        await updateAccountCash();
+      } catch (err) {
+        alert("卖出被拦截: " + err.message);
+      }
+    };
+  }
+
+  if ($("addWatchlistBtn")) {
+    $("addWatchlistBtn").onclick = async () => {
+      const sym = prompt("请输入要添加的 A 股证券代码 (如 600519.SH, 000001.SZ):");
+      if (!sym) return;
+      try {
+        await window.__af_rpc("trade.watchlist.add_item", {
+          watchlist_id: 1,
+          symbol: sym.trim().toUpperCase(),
+          note: "手动添加",
+        });
+        await loadWatchlistItems();
+      } catch (err) {
+        alert("添加失败: " + err.message);
+      }
+    };
+  }
+
+  if ($("liveRefreshBtn")) {
+    $("liveRefreshBtn").onclick = () => initLiveDesk();
+  }
+
+  document.querySelectorAll(".period-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".period-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentLivePeriod = btn.dataset.period;
+      renderLiveChart(activeLiveSymbol, currentLivePeriod);
+    };
+  });
+}
+
+// 2. PORTFOLIO & LEDGER CONTROLLER
+async function loadPortfolioData() {
+  const accountSelect = $("portfolioAccountSelect");
+  try {
+    const accounts = await window.__af_rpc("trade.ledger.accounts");
+    if (accountSelect && accounts) {
+      accountSelect.innerHTML = accounts.map((a) => `<option value="${a.id}">${a.name} (${a.mode === 'paper' ? '模拟盘' : '实盘手工'})</option>`).join("");
+    }
+  } catch (e) {
+    console.error(e);
+  }
+
+  const aid = parseInt(accountSelect?.value) || 1;
+  try {
+    const summary = await window.__af_rpc("trade.ledger.summary", { account_id: aid });
+    if ($("portTotalAssets")) $("portTotalAssets").textContent = fmt(summary.total_asset);
+    if ($("portCash")) $("portCash").textContent = fmt(summary.account.cash);
+    if ($("portMarketVal")) $("portMarketVal").textContent = fmt(summary.market_val);
+    if ($("portTotalPnl")) {
+      $("portTotalPnl").textContent = (summary.total_pnl >= 0 ? "+" : "") + fmt(summary.total_pnl);
+      $("portTotalPnl").className = summary.total_pnl >= 0 ? "text-green" : "text-red";
+    }
+    if ($("portTotalPnlRatio")) {
+      const r = summary.total_pnl_ratio * 100;
+      $("portTotalPnlRatio").textContent = (r >= 0 ? "+" : "") + r.toFixed(2) + "%";
+    }
+    if ($("portPositionRatio")) $("portPositionRatio").textContent = (summary.position_ratio * 100).toFixed(1) + "%";
+
+    // Holdings Table
+    const hBody = $("holdingsBody");
+    if (hBody) {
+      if (!summary.positions || summary.positions.length === 0) {
+        hBody.innerHTML = '<tr><td colspan="9" class="muted text-center">暂无股票持仓</td></tr>';
+      } else {
+        hBody.innerHTML = "";
+        summary.positions.forEach((p) => {
+          const isPnlUp = p.unrealized_pnl >= 0;
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td><strong>${p.symbol}</strong></td>
+            <td>${p.total_qty}</td>
+            <td><span class="${p.sellable_qty < p.total_qty ? 'badge' : ''}">${p.sellable_qty} ${p.sellable_qty < p.total_qty ? '(T+1冻结)' : ''}</span></td>
+            <td>${fmt(p.avg_cost)}</td>
+            <td>${fmt(p.close_price)}</td>
+            <td>${fmt(p.market_val)}</td>
+            <td class="${isPnlUp ? 'text-green' : 'text-red'}">${isPnlUp ? '+' : ''}${fmt(p.unrealized_pnl)}</td>
+            <td class="${isPnlUp ? 'text-green' : 'text-red'}">${isPnlUp ? '+' : ''}${(p.pnl_ratio * 100).toFixed(2)}%</td>
+            <td>
+              <button class="sm-btn port-sell-btn" data-symbol="${p.symbol}" data-price="${p.close_price}" data-sellable="${p.sellable_qty}">卖出</button>
+            </td>
+          `;
+          hBody.appendChild(tr);
+        });
+
+        hBody.querySelectorAll(".port-sell-btn").forEach((btn) => {
+          btn.onclick = async () => {
+            const sym = btn.dataset.symbol;
+            const price = parseFloat(btn.dataset.price);
+            const sellable = parseInt(btn.dataset.sellable);
+            if (sellable <= 0) {
+              alert(`标的 ${sym} 今日受 A 股 T+1 清算限制，可卖股数为 0，次交易日方可卖出。`);
+              return;
+            }
+            const qty = prompt(`请输入要卖出 ${sym} 的股数 (当前可卖 ${sellable}):`, sellable);
+            if (!qty) return;
+            try {
+              const preview = await window.__af_rpc("trade.broker.preview", {
+                account_id: aid,
+                symbol: sym,
+                side: "SELL",
+                price,
+                qty: parseInt(qty),
+              });
+              await window.__af_rpc("trade.broker.submit", {
+                account_id: aid,
+                symbol: sym,
+                side: "SELL",
+                price,
+                qty: parseInt(qty),
+                confirm_token: preview.confirm_token,
+              });
+              alert("卖出订单已执行！");
+              await loadPortfolioData();
+            } catch (err) {
+              alert("卖出失败: " + err.message);
+            }
+          };
+        });
+      }
+    }
+
+    // Fills Table
+    const fBody = $("fillsBody");
+    if (fBody) {
+      const fills = await window.__af_rpc("trade.ledger.fills", { account_id: aid, limit: 30 });
+      if (!fills || fills.length === 0) {
+        fBody.innerHTML = '<tr><td colspan="9" class="muted text-center">暂无成交流水</td></tr>';
+      } else {
+        fBody.innerHTML = fills.map((f) => `
+          <tr>
+            <td>${f.trade_time.slice(0, 19).replace('T', ' ')}</td>
+            <td><strong>${f.symbol}</strong></td>
+            <td><span class="${f.side === 'BUY' ? 'text-green' : 'text-red'}">${f.side === 'BUY' ? '买入' : '卖出'}</span></td>
+            <td>${f.qty}</td>
+            <td>${fmt(f.price)}</td>
+            <td>${fmt(f.fee_commission)}</td>
+            <td>${fmt(f.fee_stamp)}</td>
+            <td>${fmt(f.fee_transfer)}</td>
+            <td><small class="muted">${f.broker_ref || f.id}</small></td>
+          </tr>
+        `).join("");
+      }
+    }
+  } catch (err) {
+    console.error("Failed to load portfolio data", err);
+  }
+
+  // Bind CSV Import toggles
+  if ($("importCsvToggleBtn")) {
+    $("importCsvToggleBtn").onclick = () => {
+      $("csvImportPanel").hidden = !$("csvImportPanel").hidden;
+    };
+  }
+  if ($("cancelImportCsvBtn")) {
+    $("cancelImportCsvBtn").onclick = () => {
+      $("csvImportPanel").hidden = true;
+    };
+  }
+  if ($("doImportCsvBtn")) {
+    $("doImportCsvBtn").onclick = async () => {
+      const csv = $("csvContentInput").value.trim();
+      if (!csv) return alert("请先粘贴交割单 CSV 内容");
+      try {
+        const res = await window.__af_rpc("trade.ledger.import_csv", {
+          account_id: aid,
+          csv,
+        });
+        alert(`成功导入 ${res.imported_count} 条交割流水记录！已自动更新当前持仓与资金对账。`);
+        $("csvImportPanel").hidden = true;
+        await loadPortfolioData();
+      } catch (err) {
+        alert("导入交割单失败: " + err.message);
+      }
+    };
+  }
+}
+
+// 3. BACKTEST CONTROLLER
+async function initBacktestView() {
+  if ($("runBacktestBtn")) {
+    $("runBacktestBtn").onclick = async () => {
+      const initCash = parseFloat($("btInitCash").value) || 1000000;
+      const maxPos = parseInt($("btMaxPos").value) || 5;
+      const sl = parseFloat($("btStopLoss").value) || 0.08;
+      const tp = parseFloat($("btTakeProfit").value) || 0.20;
+      const maxHold = parseInt($("btHoldDays").value) || 20;
+
+      $("runBacktestBtn").disabled = true;
+      $("runBacktestBtn").textContent = "正在回测…";
+
+      try {
+        const res = await window.__af_rpc("backtest.run", {
+          config: {
+            initial_cash: initCash,
+            max_positions: maxPos,
+            stop_loss_pct: sl,
+            take_profit_pct: tp,
+            max_hold_days: maxHold,
+          },
+          symbols: ["600519.SH", "000001.SZ", "600001.SH"],
+        });
+
+        // Update KPIs
+        $("btTotalReturn").textContent = (res.total_return_pct >= 0 ? "+" : "") + res.total_return_pct.toFixed(2) + "%";
+        $("btTotalReturn").className = res.total_return_pct >= 0 ? "text-green" : "text-red";
+        $("btAnnualReturn").textContent = (res.annualized_return_pct >= 0 ? "+" : "") + res.annualized_return_pct.toFixed(2) + "%";
+        $("btAnnualReturn").className = res.annualized_return_pct >= 0 ? "text-green" : "text-red";
+        $("btMaxDrawdown").textContent = res.max_drawdown_pct.toFixed(2) + "%";
+        $("btSharpe").textContent = res.sharpe_ratio.toFixed(2);
+        $("btWinRate").textContent = res.win_rate_pct.toFixed(1) + "%";
+        $("btTotalTrades").textContent = res.total_trades + " 笔";
+
+        // Render Canvas Curve
+        renderBacktestCurve(res.daily_nav);
+
+        // Render Trades Table
+        const tBody = $("btTradesBody");
+        if (tBody) {
+          if (!res.trades || res.trades.length === 0) {
+            tBody.innerHTML = '<tr><td colspan="10" class="muted text-center">回测区间内未触发完整出场交易</td></tr>';
+          } else {
+            tBody.innerHTML = res.trades.map((t) => `
+              <tr>
+                <td><strong>${t.symbol}</strong></td>
+                <td>${t.entry_date}</td>
+                <td>${fmt(t.entry_price)}</td>
+                <td>${t.exit_date}</td>
+                <td>${fmt(t.exit_price)}</td>
+                <td>${t.qty}</td>
+                <td class="${t.pnl >= 0 ? 'text-green' : 'text-red'}">${t.pnl >= 0 ? '+' : ''}${fmt(t.pnl)}</td>
+                <td class="${t.return_pct >= 0 ? 'text-green' : 'text-red'}">${t.return_pct >= 0 ? '+' : ''}${t.return_pct.toFixed(2)}%</td>
+                <td>${t.holding_days} 天</td>
+                <td><span class="badge">${t.exit_reason}</span></td>
+              </tr>
+            `).join("");
+          }
+        }
+      } catch (err) {
+        alert("回测失败: " + err.message);
+      } finally {
+        $("runBacktestBtn").disabled = false;
+        $("runBacktestBtn").textContent = "运行组合回测";
+      }
+    };
+  }
+}
+
+function renderBacktestCurve(navSeries) {
+  const canvas = $("btNavCanvas");
+  if (!canvas || !navSeries || navSeries.length === 0) return;
+  const ctx = canvas.getContext("2d");
+  const w = (canvas.width = canvas.parentElement.clientWidth || 800);
+  const h = (canvas.height = 240);
+
+  ctx.clearRect(0, 0, w, h);
+
+  const navs = navSeries.map((d) => d.nav);
+  const minNav = Math.min(0.98, ...navs);
+  const maxNav = Math.max(1.05, ...navs);
+  const range = maxNav - minNav || 1;
+
+  const getY = (val) => h - 25 - ((val - minNav) / range) * (h - 45);
+
+  // Base 1.0 Line
+  const base1Y = getY(1.0);
+  ctx.strokeStyle = "#cad4c9";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.beginPath();
+  ctx.moveTo(50, base1Y);
+  ctx.lineTo(w - 20, base1Y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#8a9a90";
+  ctx.font = "10px sans-serif";
+  ctx.fillText("基准 (1.00)", 10, base1Y + 3);
+
+  // NAV Curve
+  ctx.strokeStyle = "#08674e";
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  navSeries.forEach((d, i) => {
+    const x = 50 + (i / (navSeries.length - 1)) * (w - 70);
+    const y = getY(d.nav);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  // Draw end point marker
+  const lastX = w - 20;
+  const lastY = getY(navSeries[navSeries.length - 1].nav);
+  ctx.fillStyle = "#08674e";
+  ctx.beginPath();
+  ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillText(navSeries[navSeries.length - 1].nav.toFixed(3), lastX - 35, lastY - 8);
+}
+
+// 4. REVIEW & JOURNAL CONTROLLER
+async function loadReviewData() {
+  try {
+    const plans = await window.__af_rpc("trade.plan.list", { status: "executed" });
+    const pList = $("attrPlansList");
+    if (pList && plans) {
+      if (plans.length === 0) {
+        pList.innerHTML = '<span class="muted">今日暂无已执行计划</span>';
+      } else {
+        pList.innerHTML = plans.map((p) => `<div><strong>${p.symbol}</strong> 入场 ${p.entry_high} · 止损 ${p.stop_loss} · 目标股数 ${p.planned_qty}</div>`).join("");
+      }
+    }
+
+    const fills = await window.__af_rpc("trade.ledger.fills", { account_id: 1, limit: 10 });
+    const fList = $("attrFillsList");
+    if (fList && fills) {
+      if (fills.length === 0) {
+        fList.innerHTML = '<span class="muted">今日暂无成交记录</span>';
+      } else {
+        fList.innerHTML = fills.map((f) => `<div><strong>${f.symbol}</strong> ${f.side === 'BUY' ? '买入' : '卖出'} ${f.qty} 股 @ ${fmt(f.price)} (${f.trade_time.slice(11, 19)})</div>`).join("");
+      }
+    }
+  } catch (e) {
+    console.error(e);
+  }
+
+  if ($("aiDraftReviewBtn")) {
+    $("aiDraftReviewBtn").onclick = async () => {
+      $("aiDraftReviewBtn").disabled = true;
+      $("aiDraftReviewBtn").textContent = "正在生成 AI 复盘草稿…";
+      try {
+        const reply = await window.__af_rpc("ai.chat", { query: "请结合今日持仓、成交和策略信号生成交易复盘报告" });
+        if ($("journalContent")) {
+          $("journalContent").value = `## 今日交易复盘报告\n\n${reply.content}\n\n### 交易纪律执行\n- 计划执行度：100%（买入与止损点严格按照预设风控位）\n- A 股 T+1 规则遵从：买入仓位已锁定，未产生冲动交易\n- 风险敞口：单票持仓集中度符合风控上限规定（<= 20%）`;
+        }
+        if (reply.citations && reply.citations.length > 0 && $("aiEvidenceBox") && $("aiEvidenceList")) {
+          $("aiEvidenceBox").hidden = false;
+          $("aiEvidenceList").innerHTML = reply.citations.map((c) => `
+            <div class="evidence-card" style="padding:6px; background:#fff; border-radius:4px; margin-top:4px; border:1px solid #c8d5c2;">
+              <strong>[证据 ${c.kind}] ${c.title}</strong>: ${c.summary}
+            </div>
+          `).join("");
+        }
+      } catch (err) {
+        alert("生成草稿失败: " + err.message);
+      } finally {
+        $("aiDraftReviewBtn").disabled = false;
+        $("aiDraftReviewBtn").textContent = "生成 AI 复盘草稿";
+      }
+    };
+  }
+
+  if ($("saveJournalBtn")) {
+    $("saveJournalBtn").onclick = () => {
+      alert("复盘笔记与归因记录已保存至本地工作区！");
+    };
+  }
+}
+

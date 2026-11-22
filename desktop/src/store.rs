@@ -234,8 +234,19 @@ impl Store {
         for (symbol, rows) in &incoming.series {
             series.entry(symbol.clone()).or_default().extend(rows);
         }
-        let metrics = assess(cfg, &days, &series, &incoming.suspended)?;
-        let picks: Vec<_> = metrics.iter().filter(|m| m.qualifies()).collect();
+        let (harness_run, rows) = crate::lab::online_screen(
+            &self.dir,
+            cfg,
+            &days,
+            &series,
+            &incoming.suspended,
+            incoming.mcp_history_tool,
+        )?;
+        let metrics: Vec<_> = rows.iter().map(|(metric, _)| metric).collect();
+        let picks: Vec<_> = rows
+            .iter()
+            .filter_map(|(metric, hit)| hit.then_some(metric))
+            .collect();
         let mut prices = std::collections::BTreeMap::new();
         for stock in &metrics {
             let bars = &series[&stock.symbol];
@@ -246,7 +257,7 @@ impl Store {
             prices.insert(&stock.symbol, points);
         }
         let snapshot = json!({"metrics":metrics,"prices":prices,"days":days});
-        let mut report = json!({"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
+        let mut report = json!({"harness_run":harness_run,"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
             "suspended":incoming.suspended,"strategy":STRATEGY,"picks":picks});
         if let Some(endpoint) = cfg.mcp_url() {
             report["endpoint"] = json!(endpoint);

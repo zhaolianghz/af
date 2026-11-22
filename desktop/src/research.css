@@ -257,3 +257,22 @@ summary {
 #differenceData td button + button {
   margin-left: 5px;
 }
+
+#skillCatalog section { margin: 20px 0; }
+#skillCatalog h2, #projectSkills h2 { font-size: 16px; }
+.skillGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 12px;
+}
+.skillGrid article {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  margin: 0;
+}
+.skillGrid h3 { margin: 0; font-size: 15px; }
+.skillGrid p { flex: 1; color: var(--muted); line-height: 1.6; }
+#projectSkills { margin: 24px 0 16px; }
+#projectSkills .panelhead { margin-bottom: 12px; }
+.skillReport { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; }

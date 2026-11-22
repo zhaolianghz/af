@@ -1,11 +1,28 @@
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_variables,
+    clippy::too_many_arguments,
+    clippy::collapsible_if,
+    clippy::useless_format,
+    clippy::bool_assert_comparison,
+    clippy::len_zero
+)]
+
 mod agent;
+mod ai;
+mod backtest;
+mod ipc;
 mod lab;
+mod market;
 mod mcp_client;
 mod model;
 mod source;
+mod storage;
 mod store;
 #[cfg(test)]
 mod tests;
+mod trade;
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -139,31 +156,83 @@ fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
 
 fn gui(offline: bool) -> Result<()> {
     let dir = store::home()?;
+    let _ = storage::init_databases(&dir);
+
+    // Initialize Tokio multi-threaded runtime
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("初始化 Tokio 异步运行时失败")?;
+
+    let event_bus = std::sync::Arc::new(ipc::EventBus::new(256));
+
     let event_loop = EventLoopBuilder::<Value>::with_user_event().build();
     let window = WindowBuilder::new()
-        .with_title("AF Selector · 研究工作台")
-        .with_inner_size(LogicalSize::new(1250, 820))
-        .with_min_inner_size(LogicalSize::new(860, 600))
+        .with_title("AF Selector · 炒股与量化工作台")
+        .with_inner_size(LogicalSize::new(1280, 840))
+        .with_min_inner_size(LogicalSize::new(900, 620))
         .build(&event_loop)?;
     let proxy = event_loop.create_proxy();
-    let (sender, receiver) = mpsc::channel::<Request>();
+
+    // Legacy request channel
+    let (legacy_sender, legacy_receiver) = mpsc::channel::<Request>();
+    // Unified RPC request channel
+    let (rpc_sender, rpc_receiver) = std::sync::mpsc::channel::<ipc::RpcRequest>();
+
+    let legacy_dir = dir.clone();
+    let legacy_proxy = proxy.clone();
     std::thread::spawn(move || {
-        for req in receiver {
+        for req in legacy_receiver {
             let action = req.action.clone();
-            let reply = dispatch(&dir, req, offline).unwrap_or_else(|error| {
+            let reply = dispatch(&legacy_dir, req, offline).unwrap_or_else(|error| {
                 json!({
                     "action": action,
                     "error": format!("{error:#}"),
-                    "view": Store::open(&dir).and_then(|s| s.view()).ok(),
+                    "view": Store::open(&legacy_dir).and_then(|s| s.view()).ok(),
                     "enabled": agent::enabled()
                 })
             });
-            if proxy.send_event(reply).is_err() {
+            if legacy_proxy.send_event(reply).is_err() {
                 break;
             }
         }
     });
-    let send = sender.clone();
+
+    let rpc_dir = dir.clone();
+    let rpc_proxy = proxy.clone();
+    rt.spawn(async move {
+        while let Ok(req) = rpc_receiver.recv() {
+            let d_clone = rpc_dir.clone();
+            let res = tokio::task::spawn_blocking(move || ipc::RpcRouter::handle(&d_clone, req))
+                .await
+                .unwrap_or_else(|e| ipc::RpcResponse::failure(0, "INTERNAL_ERROR", &e.to_string()));
+            let _ = rpc_proxy.send_event(json!({
+                "__rpc": true,
+                "res": serde_json::to_value(&res).unwrap_or(Value::Null)
+            }));
+        }
+    });
+
+    // 150ms batch merger flusher task
+    let bus_flusher = event_bus.clone();
+    let batch_proxy = proxy.clone();
+    rt.spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_millis(150));
+        loop {
+            interval.tick().await;
+            let batch = bus_flusher.flush_batch();
+            if !batch.is_empty() {
+                let _ = batch_proxy.send_event(json!({
+                    "__batch": true,
+                    "batch": batch
+                }));
+            }
+        }
+    });
+
+    let send_legacy = legacy_sender.clone();
+    let send_rpc = rpc_sender.clone();
+
     let web = WebViewBuilder::new()
         .with_html(
             include_str!("index.html")
@@ -172,17 +241,27 @@ fn gui(offline: bool) -> Result<()> {
                 .replace("/* RESEARCH_CSS */", include_str!("research.css"))
                 .replace("/* STUDIO_CSS */", include_str!("studio.css"))
                 .replace("// RESEARCH_JS", include_str!("research.js"))
+                .replace("// SKILLS_JS", include_str!("skills.js"))
                 .replace("// STUDIO_JS", include_str!("studio.js"))
                 .replace("/* WORKBENCH_CSS */", include_str!("workbench.css"))
                 .replace("// WORKBENCH_JS", include_str!("workbench.js")),
         )
         .with_navigation_handler(|url| url == "about:blank")
         .with_ipc_handler(move |r| {
-            if let Ok(req) = serde_json::from_str(r.body()) {
-                let _ = send.send(req);
+            let body = r.body();
+            // Check if it's an RPC request
+            if let Ok(rpc) = serde_json::from_str::<ipc::RpcRequest>(body) {
+                if !rpc.op.is_empty() {
+                    let _ = send_rpc.send(rpc);
+                    return;
+                }
+            }
+            if let Ok(req) = serde_json::from_str::<Request>(body) {
+                let _ = send_legacy.send(req);
             }
         })
         .build(&window)?;
+
     let auto_path = store::home()?;
     let wake = event_loop.create_proxy();
     if !offline {
@@ -198,11 +277,24 @@ fn gui(offline: bool) -> Result<()> {
             }
         });
     }
+
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
+            Event::UserEvent(msg) if msg.get("__rpc").is_some() => {
+                let res = &msg["res"];
+                let _ = web.evaluate_script(&format!(
+                    "if (window.__af_rpc_reply) window.__af_rpc_reply({res});"
+                ));
+            }
+            Event::UserEvent(msg) if msg.get("__batch").is_some() => {
+                let batch = &msg["batch"];
+                let _ = web.evaluate_script(&format!(
+                    "if (window.__af_dispatch_batch) window.__af_dispatch_batch({batch});"
+                ));
+            }
             Event::UserEvent(msg) if msg["refresh"] == true => {
-                let _ = sender.send(Request {
+                let _ = legacy_sender.send(Request {
                     action: "state".into(),
                     id: None,
                     config: None,
@@ -240,6 +332,13 @@ fn main() -> Result<()> {
             println!("{}", Store::open(&store::home()?)?.view()?);
             Ok(())
         }
-        _ => bail!("用法：af-desktop [--offline | --tick | --state | --lab]"),
+        Some("--rpc") => {
+            let request: ipc::RpcRequest = serde_json::from_reader(std::io::stdin().lock())
+                .context("请在标准输入提供 JSON RPC 指令")?;
+            let reply = ipc::RpcRouter::handle(&store::home()?, request);
+            println!("{}", serde_json::to_string(&reply)?);
+            Ok(())
+        }
+        _ => bail!("用法：af-desktop [--offline | --tick | --state | --lab | --rpc]"),
     }
 }

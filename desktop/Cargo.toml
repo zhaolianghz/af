@@ -21,7 +21,7 @@ sha2 = "0.10"
 sse-stream = "0.3"
 tao = "0.35"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 ureq = { version = "2.12", features = ["json"] }
 url = "2"
 wry = "0.55"

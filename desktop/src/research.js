@@ -161,6 +161,10 @@ function projectFields() {
     value: x.id,
     label: versionName(x) + (x.published ? " · 已发布" : " · 草稿"),
   }));
+  const templates = labState.strategy_templates;
+  setOptions($("strategyTemplate"), templates.map(t => ({value: t.key, label: t.name})),
+    $("strategyTemplate").value || templates[0].key);
+  showTemplateIdea();
   const previousBase = $("baseStrategy").value;
   setOptions($("strategyChoice"), strategies, p.strategy);
   setOptions(
@@ -227,9 +231,9 @@ async function syncLab(resetDates = false) {
   }
   return labState;
 }
-async function setProject(fields) {
+async function setProject(fields, op = "data.project.update") {
   ++deskGeneration;
-  await labApi("data.project.update", {
+  await labApi(op, {
     ...fields,
     id: labState.active.id,
     run: null,
@@ -423,16 +427,30 @@ async function openLabRun(id, day, selectedSymbol, nodeId, navigate = true) {
   const plan = run.plan;
   let target =
     findNode(plan, nodeId) ||
+    (run.origin.startsWith("skill:") && plan.nodes.at(-1)) ||
     [...plan.nodes].reverse().find((n) => n.tool === "compare") ||
-    plan.nodes.find((n) => n.tool === "replay");
+    plan.nodes.find((n) => n.tool === "replay") ||
+    plan.nodes.find((n) => isSignalPattern(n.tool));
   if (!target) {
     await openJob(id);
     return;
   }
+  if (isSignalPattern(target.tool)) {
+    await showPatternResult(id, target.id, day, selectedSymbol);
+    return;
+  }
   if (target.tool === "report" || target.tool === "explain") {
+    if (target.tool === "report") {
+      await showSkillReport(id, target.id);
+      return;
+    }
     day = day || target.params?.date;
     selectedSymbol = selectedSymbol || target.params?.symbol;
     target = findNode(plan, target.inputs.result);
+  }
+  if (target && isSignalPattern(target.tool)) {
+    await showPatternResult(id, target.id, day, selectedSymbol);
+    return;
   }
   if (!target || !["replay", "compare"].includes(target.tool)) {
     await openJob(id);
@@ -697,9 +715,11 @@ function showComparison(date, highlighted) {
           " 只",
     "comparisonSummary",
   );
+  const ruleSummary = (r) => `前高 ${r.n} 日 · 均量 ${r.m} 日 × ${r.k}`;
+  node(dest, "p", "A 版 " + ruleSummary(c.data.rules_a) + "　/　B 版 " + ruleSummary(c.data.rules_b));
   const resultTable = grid(
     dest,
-    ["证券", "变化", "原量比门槛", "新量比门槛", "实测量比", "依据"],
+    ["证券", "变化", "A 版实测量比", "B 版实测量比", "依据"],
     d.rows.map((row) => {
       const buttons = document.createElement("span");
       actionButton(buttons, "查看 A 版", () =>
@@ -717,8 +737,7 @@ function showComparison(date, highlighted) {
           unchanged: "均未入选",
           unavailable: "覆盖不足",
         }[row.change],
-        fmt(c.data.rules_a.k),
-        fmt(c.data.rules_b.k),
+        fmt(row.a?.volume_ratio),
         fmt(row.b?.volume_ratio),
         buttons,
       ];
@@ -935,6 +954,22 @@ for (const id of ["poolNew", "poolSave"])
     await setProject({ pool: p.id });
     notice("已保存 " + versionName(p));
   });
+function showTemplateIdea() {
+  const template = labState.strategy_templates.find(t => t.key === $("strategyTemplate").value);
+  $("templateIdea").textContent = template.idea;
+}
+listen("strategyTemplate", showTemplateIdea, "change");
+listen("createTemplateDraft", async () => {
+  const button = $("createTemplateDraft");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    await setProject({ template: $("strategyTemplate").value }, "data.strategy.from_template");
+    notice("已建立草稿，可试跑或与原版本比较。");
+  } finally {
+    button.disabled = false;
+  }
+});
 listen("strategySave", async () =>
   notice("已保存 " + versionName(await saveStrategy(true))),
 );
@@ -1214,17 +1249,10 @@ async function showJobs() {
     ];
   });
   grid(section, ["任务", "状态", "来源", "截至日", "入口", "轨迹"], records);
-  if (
-    found.runs.filter((r) => ["success", "partial"].includes(r.status)).length >
-    1
-  ) {
+  const comparable = found.runs.filter(r => r.has_replay && ["success", "partial"].includes(r.status));
+  if (comparable.length > 1) {
     const f = node(section, "div", "", "formline"),
-      opts = found.runs
-        .filter((r) => ["success", "partial"].includes(r.status))
-        .map((r) => ({
-          value: r.id,
-          label: "#" + r.id + " · " + r.context.end,
-        }));
+      opts = comparable.map(r => ({value: r.id, label: "#" + r.id + " · " + r.context.end}));
     const a = formSelect(f, "基准运行", opts);
     a.selectedIndex = 1;
     const b = formSelect(f, "对照运行", opts);
@@ -1302,7 +1330,7 @@ async function openJob(id) {
       );
       if (step.error) node(d, "p", step.error, "inlineError");
       if (
-        ["replay", "compare", "explain"].includes(step.tool) &&
+        (["replay", "compare", "explain", "report"].includes(step.tool) || isSignalPattern(step.tool)) &&
         ["success", "partial"].includes(r.status) &&
         step.status === "success"
       )

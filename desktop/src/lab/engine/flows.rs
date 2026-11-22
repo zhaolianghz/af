@@ -132,7 +132,7 @@ fn publish(db: &mut Connection, a: &Value) -> Result<Value> {
         bail!("当前草稿与已完成的试跑不一致，请先试跑并查看结果");
     }
     let has_valid: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM lab_steps WHERE run=? AND tool='replay' AND status='success'
+        "SELECT EXISTS(SELECT 1 FROM lab_steps WHERE run=? AND tool IN ('replay','volume-breakout','quiet-pullback') AND status='success'
         AND json_extract(output_summary,'$.coverage.valid')>0)",
         [trial],
         |r| r.get(0),

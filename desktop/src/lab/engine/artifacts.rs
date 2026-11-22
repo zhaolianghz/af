@@ -138,11 +138,13 @@ fn evidence(
     });
     json!({"run":run,"node":node,"dataset":dataset,"symbol":row["symbol"],"date":day,"record":actual,
         "price_start":row["price_start"],"volume_start":row["volume_start"],"previous_date":row["previous_date"],
-        "previous_high_dates":highs,"previous_high_date":row["previous_high_date"],"n":rules["n"],"m":rules["m"],"missing_dates":row["missing_dates"]})
+        "window_start":row["window_start"],"previous_high_dates":highs,"previous_high_date":row["previous_high_date"],"n":rules["n"],"m":rules["m"],"missing_dates":row["missing_dates"]})
 }
 
 fn explanation(row: &Value, rules: &Value, ev: Value) -> Value {
-    let conditions = if valid(row) {
+    let conditions = if let Some(checks) = row["checks"].as_array() {
+        checks.clone()
+    } else if valid(row) {
         vec![
             json!({"field":"price","label":"收盘价突破前高","actual":row["close"],"operator":">",
                 "threshold":row["previous_high"],"passed":row["price_pass"],"unit":"元"}),
@@ -235,6 +237,9 @@ pub(super) fn explain(
     if let Some(symbol) = focus
         && out.is_empty()
     {
+        if src["hits_only"] == true {
+            bail!("入选明细中没有 {symbol}；请以全部证券明细运行心法以解释落选原因");
+        }
         bail!("所选证券 {symbol} 不在本次交易日的股票池中");
     }
     Ok(
@@ -248,6 +253,9 @@ fn source_label(v: &Value) -> &'static str {
     match v["source"].as_str() {
         Some("sample") => "合成示例",
         Some("import") => "本地导入",
+        Some("cli") => "本机 CLI",
+        Some("http") => "自定义 HTTP",
+        Some("hithink") => "同花顺 API",
         Some("hithink_mcp") => "同花顺 MCP",
         Some("mcp") => "自定义 MCP",
         _ => "本地数据",
@@ -264,6 +272,79 @@ fn display(v: &Value) -> String {
 
 pub(super) fn markdown(run: i64, node: &str, v: &Value) -> Result<String> {
     let c = &v["context"];
+    if let Some(pattern) = v["pattern"].as_str() {
+        let mut md = format!(
+            "# {pattern}复盘 · v{}\n\n运行 #{run} · 节点 {node} · {} · 数据集 #{} · 股票池 #{} · {} 至 {} · 复权 {}。\n",
+            v["pattern_version"],
+            source_label(v),
+            c["dataset"],
+            c["pool"],
+            text(&c["start"]),
+            text(&c["end"]),
+            text(&v["adjust"])
+        );
+        for key in ["t1", "t5"] {
+            let f = &v["follow_up"][key];
+            writeln!(
+                md,
+                "\n{} 收盘高于{} {} / {} 个可观察信号。未到期 {}，停牌 {}，缺行情 {}。",
+                key.to_uppercase(),
+                text(&v["reference_label"]),
+                f["above_reference"],
+                f["observed"],
+                f["pending"],
+                f["suspended"],
+                f["gap"]
+            )?;
+        }
+        if let Some(years) = v["performance"].as_array() {
+            md.push_str("\n| 信号年份 | 观察期 | 有效数 | 胜率 | 平均涨跌幅 | 剔除贡献前五 | 剔除贡献前十 | 个股等权 |\n|---|---|---:|---:|---:|---:|---:|---:|\n");
+            let percent = |value: &Value| {
+                value
+                    .as_f64()
+                    .map(|v| format!("{:.3}%", v * 100.))
+                    .unwrap_or_else(|| "—".into())
+            };
+            for year in years {
+                for (key, label) in [("t1", "T+1"), ("t5", "T+5")] {
+                    let s = &year[key];
+                    writeln!(
+                        md,
+                        "| {} | {label} | {} | {} | {} | {} | {} | {} |",
+                        text(&year["year"]),
+                        s["observed"],
+                        percent(&s["win_rate"]),
+                        percent(&s["mean"]),
+                        percent(&s["without_top5"]),
+                        percent(&s["without_top10"]),
+                        percent(&s["stock_equal_mean"])
+                    )?;
+                }
+            }
+        }
+        md.push_str(
+            "\n| 交易日 | 入选 / 有效 | 停牌 / 历史不足 / 缺口 | 入选证券 |\n|---|---|---|---|\n",
+        );
+        for day in days(v)? {
+            let hits = rows(day)?
+                .iter()
+                .filter(|r| r["status"] == "hit")
+                .map(|r| text(&r["symbol"]))
+                .collect::<Vec<_>>();
+            writeln!(
+                md,
+                "| {} | {} / {} | {} / {} / {} | {} |",
+                text(&day["date"]),
+                day["hits"],
+                day["valid"],
+                day["suspended"],
+                day["short"],
+                day["gap"],
+                hits.join("、")
+            )?;
+        }
+        return Ok(md);
+    }
     let mut md = format!(
         "# 盘后研究复盘\n\n运行 #{run} · 节点 {node} · {}\n\n研究区间 {} 至 {}，数据截至 {}。\n\n数据集版本 #{}，股票池版本 #{}，策略版本 #{}。价格单位为元，成交量单位为股。复权口径 {}，覆盖口径 {}。\n\n",
         source_label(v),
@@ -431,6 +512,65 @@ fn csv_row(w: &mut impl Write, row: impl IntoIterator<Item = String>) -> Result<
 
 fn csv(w: &mut impl Write, run: i64, node: &str, v: &Value) -> Result<()> {
     let c = &v["context"];
+    if v["pattern"].is_string() {
+        csv_row(
+            w,
+            [
+                "run",
+                "node",
+                "pattern",
+                "version",
+                "source",
+                "dataset",
+                "pool",
+                "adjust",
+                "as_of",
+                "date",
+                "symbol",
+                "status",
+                "reason",
+                "window_start",
+                "previous_date",
+                "close",
+                "reference",
+                "checks",
+                "t1",
+                "t5",
+            ]
+            .into_iter()
+            .map(String::from),
+        )?;
+        for day in days(v)? {
+            for row in rows(day)? {
+                csv_row(
+                    w,
+                    [
+                        run.to_string(),
+                        node.into(),
+                        display(&v["pattern"]),
+                        display(&v["pattern_version"]),
+                        display(&v["source"]),
+                        display(&c["dataset"]),
+                        display(&c["pool"]),
+                        display(&v["adjust"]),
+                        display(&c["end"]),
+                        display(&day["date"]),
+                        display(&row["symbol"]),
+                        display(&row["status"]),
+                        display(&row["reason"]),
+                        display(&row["window_start"]),
+                        display(&row["previous_date"]),
+                        display(&row["close"]),
+                        display(&row["reference"]),
+                        display(&row["checks"]),
+                        display(&row["t1"]),
+                        display(&row["t5"]),
+                    ],
+                )?;
+            }
+        }
+        return Ok(());
+    }
     let columns = [
         "run",
         "node",
@@ -623,7 +763,7 @@ pub(super) fn summary(tool: &str, v: &Value) -> Value {
         "check" => {
             json!({"coverage":v["coverage"],"waiting":v["waiting"],"partial":v["partial"],"issues":count("issues")})
         }
-        "replay" => {
+        "replay" | "volume-breakout" | "quiet-pullback" => {
             json!({"days":count("days"),"symbols":count("symbols"),"coverage":v["coverage"],
             "hits":day_sum("hits"),"partial":v["partial"]})
         }

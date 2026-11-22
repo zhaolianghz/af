@@ -526,3 +526,66 @@ fn in_flight_import_can_pin_the_destination_project() {
     assert_eq!(state["projects"][0]["pool"], imported["default_pool"]);
     assert!(project_id(&db, Some(9999)).is_err());
 }
+
+#[test]
+fn fixed_patterns_pin_the_signal_before_observing_later_closes() {
+    use crate::lab::pattern::Pattern;
+    let mut db = setup();
+    let sample = state(&db).unwrap();
+    let days = sample["datasets"][0]["days"].as_array().unwrap();
+    let day = |i: usize| days[i].as_str().unwrap();
+    // A rising series, one quiet down day and a confirmed recovery.
+    // A second symbol is identical except for yesterday's volume at the boundary.
+    let mut csv = String::from("symbol,date,high,close,volume,status\n");
+    for (symbol, quiet_volume) in [("600001.SH", 50), ("600002.SH", 100)] {
+        for i in 0..31 {
+            let (close, vol) = match i {
+                24 => (29, quiet_volume),
+                25 => (36, 200),
+                30 => (29, 100),
+                _ => (10 + i, 100),
+            };
+            if i == 26 {
+                csv.push_str(&format!("{symbol},{},,,,停牌\n", day(i)));
+            } else {
+                csv.push_str(&format!(
+                    "{symbol},{},{},{close},{vol},正常\n",
+                    day(i),
+                    close + 1
+                ));
+            }
+        }
+    }
+    cmd(&mut db, "data.import.confirm", import_args(&csv)).unwrap();
+    let run = |pattern, first, last| {
+        run_pattern(
+            &db,
+            &ctx(&db, day(first), day(last), "partial"),
+            pattern,
+            false,
+            &|| Ok(()),
+        )
+        .unwrap()
+    };
+    let early = run(Pattern::QuietPullback, 25, 25);
+    let late = run(Pattern::QuietPullback, 25, 30);
+    let a = &early["days"][0]["rows"][0];
+    let b = &late["days"][0]["rows"][0];
+    assert_eq!(a["status"], "hit");
+    assert_eq!(early["days"][0]["rows"][1]["status"], "miss");
+    assert_eq!(a["checks"], b["checks"]);
+    assert_eq!(a["reference"], 29.);
+    assert_eq!(a["t5"]["status"], "pending");
+    assert_eq!(b["t1"]["status"], "suspended");
+    assert_eq!(b["t5"]["above_reference"], false);
+    assert_eq!(b["t5"]["change"].as_f64().unwrap(), 29. / 36. - 1.);
+    assert_eq!(late["days"][1]["suspended"], 2);
+    assert_eq!(run(Pattern::QuietPullback, 24, 24)["coverage"]["short"], 2);
+    let breakout = run(Pattern::VolumeBreakout, 25, 30);
+    assert_eq!(breakout["days"][0]["hits"], 2);
+    assert_eq!(
+        breakout["days"][0]["rows"][1]["checks"][1]["threshold"],
+        200.
+    );
+    assert_eq!(breakout["days"][0]["rows"][0]["reference"], 34.);
+}

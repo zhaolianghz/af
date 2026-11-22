@@ -418,9 +418,15 @@ fn linked_node<'a>(nodes: &'a [Value], id: &Value) -> Option<&'a Value> {
 // Canvas order does not establish which branch supplied a result.
 fn prior_result<'a>(nodes: &'a [Value], reference: &Value) -> Option<&'a Value> {
     let selected = linked_node(nodes, reference).or_else(|| {
-        ["compare", "explain", "replay"]
-            .iter()
-            .find_map(|tool| nodes.iter().find(|n| n["tool"] == *tool))
+        [
+            "compare",
+            "explain",
+            "replay",
+            "volume-breakout",
+            "quiet-pullback",
+        ]
+        .iter()
+        .find_map(|tool| nodes.iter().find(|n| n["tool"] == *tool))
     })?;
     if matches!(selected["tool"].as_str(), Some("explain" | "report")) {
         linked_node(nodes, &selected["inputs"]["result"])
@@ -560,19 +566,33 @@ fn plan(
         && (!explain
             || contains(&text, &["比较", "对比", "比一下", "差异"])
             || requested_multiple(&text).is_some());
-    let replay = contains(
-        &text,
-        &[
-            "回放",
-            "回测",
-            "筛选",
-            "复盘",
-            "放量突破",
-            "入选",
-            "选股",
-            "跑一遍",
-        ],
-    );
+    let screens: Vec<_> = engine::named_screens(&text).collect();
+    if screens.len() > 1 && slot != Some("pattern") {
+        return Ok(need(
+            "pattern",
+            "要查看哪条心法的入选结果？请选择放量突破或缩量回踩。",
+            input,
+        ));
+    }
+    let explicit = if slot == Some("pattern") {
+        engine::named_screens(input).next()
+    } else {
+        screens.first().copied()
+    };
+    let replay = explicit.is_some()
+        || contains(
+            &text,
+            &[
+                "回放",
+                "回测",
+                "筛选",
+                "复盘",
+                "放量突破",
+                "入选",
+                "选股",
+                "跑一遍",
+            ],
+        );
     if !compare && !explain && !replay {
         return Ok(need(
             "intent",
@@ -890,6 +910,26 @@ fn plan(
     };
     let frozen = base_plan_nodes
         .and_then(|nodes| prior_result(nodes, reference).map(|result| (nodes, result)));
+    let inherited_pattern = frozen
+        .and_then(|(_, node)| node["tool"].as_str())
+        .filter(|s| super::pattern::Pattern::from_tool(s).is_some());
+    if let Some(tool) = explicit.or(inherited_pattern) {
+        if compare {
+            return Ok(need(
+                "intent",
+                "固定心法使用其公布的条件。比较放量倍数可在策略研究中选择两个参数版本。",
+                input,
+            ));
+        }
+        let mut plan = engine::template(tool, &ctx);
+        if explain {
+            plan["nodes"].as_array_mut().unwrap().push(json!({"id":"explain","tool":"explain","version":1,"inputs":{"result":tool},"params":{"date":day,"symbol":sym}}));
+        }
+        let title = super::pattern::Pattern::from_tool(tool).unwrap().title();
+        return Ok(
+            json!({"text":format!("按「{title}」筛选 {} 至 {} 的当期股票池。",ctx["start"].as_str().unwrap_or(""),ctx["end"].as_str().unwrap_or("")),"plan":plan,"context":ctx,"date":day,"symbol":sym,"reference_run":prior_run}),
+        );
+    }
     let explain_diff = explain && !compare && frozen.is_some_and(|(_, r)| r["tool"] == "compare");
     let params = frozen
         .and_then(|(nodes, out)| window_params(nodes, out, "b"))
@@ -1002,10 +1042,15 @@ fn answer(db: &mut Connection, dir: &Path, r: &Value) -> Result<(String, Value)>
         ));
     }
     let nodes = r["plan"]["nodes"].as_array().context("研究计划缺少节点")?;
-    let Some(selected) = ["explain", "compare", "replay"]
-        .iter()
-        .find_map(|tool| nodes.iter().rev().find(|n| n["tool"] == *tool))
-    else {
+    let Some(selected) = [
+        "explain",
+        "compare",
+        "replay",
+        "volume-breakout",
+        "quiet-pullback",
+    ]
+    .iter()
+    .find_map(|tool| nodes.iter().rev().find(|n| n["tool"] == *tool)) else {
         return Ok((
             format!("任务 #{rid} 已完成 {} 个工具步骤。", nodes.len()),
             json!({"run":rid,"context":r["context"]}),
@@ -1075,6 +1120,19 @@ fn answer(db: &mut Connection, dir: &Path, r: &Value) -> Result<(String, Value)>
                         .into_iter()
                         .flatten()
                         .map(|c| {
+                            if c.get("operator").is_none() {
+                                return format!(
+                                    "{}（实测 {}，比较值 {}，{}）",
+                                    c["label"].as_str().unwrap_or(""),
+                                    number(&c["actual"]),
+                                    number(&c["threshold"]),
+                                    if c["passed"] == true {
+                                        "满足"
+                                    } else {
+                                        "未满足"
+                                    }
+                                );
+                            }
                             let unit = c["unit"].as_str().unwrap_or("");
                             let operator = match c["operator"].as_str() {
                                 Some(">=") => "≥",

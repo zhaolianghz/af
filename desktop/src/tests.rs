@@ -4,6 +4,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use tempfile::tempdir;
 
 mod mcp;
+mod workbench_tests;
 
 // Implements the same stdin/stdout contract as a user-installed source.
 // The fixture deliberately excludes the National Day holiday.
@@ -69,6 +70,20 @@ fn saturday_recovery_is_atomic_and_reproducible() {
     let run = &rows[0];
     assert_eq!(run["day"], "2026-11-20");
     assert_eq!(run["picks"].as_array().unwrap().len(), 1);
+    let harness_id = run["harness_run"].as_i64().unwrap();
+    let task = crate::lab::call(
+        d.path(),
+        &serde_json::json!({"op":"engine.get","id":harness_id}),
+    )
+    .unwrap();
+    assert_eq!(task["origin"], "online");
+    assert_eq!(task["status"], "success");
+    let artifact = crate::lab::call(
+        d.path(),
+        &serde_json::json!({"op":"engine.artifact","id":harness_id,"node":"replay"}),
+    )
+    .unwrap();
+    assert_eq!(artifact["days"][0]["hits"], 1);
     let review_id = run["id"].as_i64().unwrap();
     let snapshot = reopened.review(review_id).unwrap();
     assert_eq!(snapshot["metrics"].as_array().unwrap().len(), 2);
@@ -77,6 +92,18 @@ fn saturday_recovery_is_atomic_and_reproducible() {
         21
     );
     assert_eq!(snapshot["days"][20], "2026-11-20");
+    // A crash between finishing the Harness task and committing the online report
+    // must not create a second successful task on the next tick.
+    let db = rusqlite::Connection::open(d.path().join("screening.sqlite")).unwrap();
+    db.execute("DELETE FROM reviews WHERE run_id=?", [review_id])
+        .unwrap();
+    db.execute("DELETE FROM runs WHERE id=?", [review_id])
+        .unwrap();
+    reopened.tick(now).unwrap();
+    assert_eq!(
+        reopened.view().unwrap()["runs"][0]["harness_run"],
+        harness_id
+    );
     let p = &run["picks"][0];
     assert_eq!(p["symbol"], "600519.SH");
     assert_eq!(p["previous_high"], 10.0);

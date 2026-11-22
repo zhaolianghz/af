@@ -146,7 +146,10 @@
   let flow = null, flowLibrary = { drafts: [], versions: [] }, zoom = 1, armed = null;
   async function loadCatalog() {
     if (!catalogRequest) catalogRequest = api("engine.catalog").then(({ tools }) => {
-      for (const item of tools) catalog.set(item.id, item);
+      for (const item of tools) {
+        catalog.set(item.id, item);
+        if (item.output === "pattern") opt($("st-template"), item.id, item.name);
+      }
     }).catch((error) => { catalogRequest = null; throw error; });
     await catalogRequest;
   }
@@ -490,7 +493,7 @@
   }
   async function fromTemplate(kind, name) {
     const plan = await api("engine.template", { kind, context: context() });
-    await showFlow({ name: uniqueName(name || templateNames[kind]), project: project(), plan });
+    await showFlow({ name: uniqueName(name || templateNames[kind] || toolName(kind)), project: project(), plan });
     say("已创建“" + flow.name + "”草稿。");
   }
   async function openFlow(value) {
@@ -1056,7 +1059,7 @@
     empty(host);
     const card = el("div", "", "st-run-card"), heading = el("div", "", "st-run-heading");
     heading.append(el("b", "运行 #" + run.id), statusTag(run.status)); card.append(heading);
-    const origin = { chat: "研究会话", workflow: "工作流", schedule: "定时任务", manual: "手动运行" }[run.origin] || run.origin;
+    const origin = { online: "在线盘后选股", chat: "研究会话", workflow: "工作流", schedule: "定时任务", manual: "手动运行" }[run.origin] || run.origin;
     card.append(el("div", [origin, run.workflow_version && "工作流版本 #" + run.workflow_version, run.parent && "源运行 #" + run.parent,
       "开始 " + (time(run.started_at) || "待开始"), run.finished_at && "结束 " + time(run.finished_at)].filter(Boolean).join(" · "), "st-meta"));
     if (run.error) card.append(el("p", run.error, "st-error"));
@@ -1137,6 +1140,7 @@
     options.value = n.id; options.onchange = () => guarded(() => inspectStep(host, run, { id: options.value }));
     head.append(options); holder.append(head);
     if (n.tool === "replay" || n.tool === "compare") renderDaily(holder, run, n, data, host);
+    else if (isSignalPattern(n.tool)) holder.append(button("查看心法逐日复盘", () => showPatternResult(run.id, n.id)));
     else if (n.tool === "explain") renderExplanation(holder, run, n, data);
     else if (n.tool === "load") {
       facts(holder, [["数据集", version(data.dataset, "—")], ["来源", sourceName(data.dataset)], ["复权", adjustName(data.adjust)],
@@ -1315,6 +1319,14 @@
       else if (name === "flows") await enterFlow();
     }, name);
     return entryTask;
+  };
+  window.studioEditSkill = async (title, pid, plan) => {
+    await loadCatalog();
+    await listFlows();
+    if (pid !== project()) return;
+    await showFlow({name: uniqueName(title), project: pid, plan});
+    $("labDialog").close();
+    tab("flows");
   };
   window.studioAskStock = async (reference) => {
     tab("assistant");

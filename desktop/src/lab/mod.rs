@@ -1,7 +1,9 @@
 //! Local research workspace. All lab commands use immutable local inputs.
 mod chat;
 mod data;
+pub mod dsl;
 mod engine;
+mod pattern;
 
 pub(crate) use data::mcp_study::capture_mcp_study;
 
@@ -20,7 +22,7 @@ pub fn open(dir: &Path) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(8))?;
     db.execute_batch("PRAGMA foreign_keys=ON;")?;
     let version = || db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    if version()? < 2 {
+    if version()? < 3 {
         let guard = File::options()
             .create(true)
             .truncate(false)
@@ -38,6 +40,11 @@ pub fn open(dir: &Path) -> Result<Connection> {
         if version()? == 1 {
             db.execute_batch("CREATE TABLE IF NOT EXISTS lab_desk_focus(project INTEGER PRIMARY KEY, view TEXT NOT NULL);
                               PRAGMA user_version=2;")?;
+        }
+        if version()? == 2 {
+            db.execute_batch("CREATE TABLE IF NOT EXISTS lab_live_inputs(digest TEXT PRIMARY KEY,scope TEXT NOT NULL,project INTEGER NOT NULL REFERENCES data_projects(id),dataset INTEGER NOT NULL REFERENCES data_sets(id),pool INTEGER NOT NULL REFERENCES data_pools(id));
+                CREATE INDEX IF NOT EXISTS lab_live_scope ON lab_live_inputs(scope,dataset);
+                PRAGMA user_version=3;")?;
         }
         guard.unlock()?;
     }
@@ -78,7 +85,7 @@ pub fn call(dir: &Path, args: &Value) -> Result<Value> {
                 _ => bail!("未知工作台视图操作 {op}"),
             }
         }
-        Some("engine" | "flow" | "schedule") => engine::call(&mut db, dir, op, args),
+        Some("engine" | "flow" | "schedule" | "skill") => engine::call(&mut db, dir, op, args),
         _ => bail!("未知离线操作 {op}"),
     }
 }
@@ -89,6 +96,7 @@ pub fn command(dir: &Path, args: &Value) -> Result<Value> {
         args["op"].as_str(),
         Some(
             "engine.run"
+                | "skill.run"
                 | "engine.retry"
                 | "flow.run"
                 | "schedule.tick"
@@ -163,4 +171,62 @@ fn file_command(db: &mut Connection, dir: &Path, op: &str, a: &Value) -> Result<
         }
         _ => bail!("未知文件操作"),
     }
+}
+
+// Store serializes online ticks. A retry after the legacy report write failed can reuse
+// the completed Harness task for the exact same frozen market snapshot.
+pub(crate) fn online_screen(
+    dir: &Path,
+    cfg: &crate::model::Config,
+    days: &[crate::model::Date],
+    series: &crate::model::Series,
+    suspended: &std::collections::BTreeSet<String>,
+    tool: Option<&str>,
+) -> Result<(i64, Vec<(crate::model::Pick, bool)>)> {
+    use rusqlite::OptionalExtension;
+    use serde_json::json;
+    let mut db = open(dir)?;
+    let (project, ctx) = data::live::freeze(&mut db, cfg, days, series, suspended, tool)?;
+    let previous: Option<i64> = db
+        .query_row(
+            "SELECT id FROM lab_runs WHERE project=?1 AND dataset=?2 AND origin='online'
+         AND status IN ('success','waiting') AND plan=?3 ORDER BY id DESC LIMIT 1",
+            rusqlite::params![
+                project,
+                ctx["dataset"].as_i64(),
+                engine::frozen_screen_plan(&db, &ctx)?
+            ],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let id = match previous {
+        Some(id) => id,
+        None => {
+            let run = command(
+                dir,
+                &json!({"op":"engine.run","origin":"online","project":project,"plan":engine::template("screen",&ctx)}),
+            )?;
+            run["id"].as_i64().context("缺少在线选股任务编号")?
+        }
+    };
+    let task = engine::call(&mut db, dir, "engine.get", &json!({"id":id}))?;
+    anyhow::ensure!(
+        task["status"] == "success",
+        "{}",
+        task["error"].as_str().unwrap_or("在线选股未完整执行")
+    );
+    let result = engine::call(
+        &mut db,
+        dir,
+        "engine.artifact",
+        &json!({"id":id,"node":"replay"}),
+    )?;
+    let metrics = result["days"][0]["rows"]
+        .as_array()
+        .context("缺少选股明细")?
+        .iter()
+        .filter(|r| matches!(r["status"].as_str(), Some("hit" | "miss")))
+        .map(|r| Ok((serde_json::from_value(r.clone())?, r["status"] == "hit")))
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    Ok((id, metrics))
 }

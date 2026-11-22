@@ -1,7 +1,7 @@
 // Run with node desktop/tests/data_acceptance.cjs desktop/target/release/af-desktop.
 // The shared desktop harness dispatches --state and --lab to the network-denied Rust binary.
 const assert = require("node:assert/strict");
-const { expect } = require("../../frontend/node_modules/@playwright/test");
+const { expect } = require("@playwright/test");
 const { run } = require("./desktop_ui.cjs");
 
 const symbols = ["600101.SH", "600102.SH", "600103.SH", "600104.SH"];
@@ -179,6 +179,20 @@ async function exercise(page, lab) {
   await expect.poll(() => readText(loc("chartDate"))).toBe(previous);
   await expect.poll(() => readText(loc("chartName"))).toContain(removed);
   await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(4);
+  await press("strategyTab");
+  await loc("strategyTemplate").selectOption("volume-20-v1");
+  await press("createTemplateDraft");
+  await expect.poll(() => loc("paramM").inputValue()).toBe("20");
+  await expect.poll(() => loc("strategyPublish").isDisabled()).toBe(true);
+  const withDraft = await lab("data.state");
+  const draft = withDraft.strategies.find(s => s.id === withDraft.active.strategy);
+  assert.equal(draft.template, "volume-20-v1");
+  assert.deepEqual(draft.rules, {n: 20, m: 20, k: 1.5});
+  assert.equal(draft.family, draft.id);
+  await loc("rangeStart").fill(previous);
+  await loc("rangeEnd").fill(previous);
+  await press("runCompare");
+  await expect.poll(() => readText(loc("differenceData"))).toContain("均量 20 日 × 1.5");
   return {
     cases: ["A02", "A03", "A14"], dataset: dataset.id, source_digest: dataset.digest,
     old_pool: original.context.pool, new_pool: revised, prior_run: original.id, waiting_run: waiting.id,

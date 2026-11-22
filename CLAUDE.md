@@ -1,10 +1,7 @@
 # CLAUDE.md
 
-AF Selector — A 股选股系统。Go 1.25 (Gin) 后端 + React 18 (Vite/TS) 前端 + akshare sidecar。
-
-- 后端：`backend/`（`cmd/server` 入口，`internal/*` 模块），`go test ./... -race`
-- 前端：`frontend/`（`npm run dev` / `typecheck` / `lint` / `test` / `e2e`）
-- 系统梳理文档：`docs/plans/2026-07-02-af-system-closed-loop-design.md`
+AF Selector 是独立的 macOS A 股研究工作台。入口位于 `desktop/`，构建、检查和测试可从根目录运行 `make build`、`make check` 和 `make test`。
+产品设计见 `docs/plans/2026-11-22-quant-workbench-prd.md`。
 
 ## Skill routing
 

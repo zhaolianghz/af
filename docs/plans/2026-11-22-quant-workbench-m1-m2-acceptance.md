@@ -46,9 +46,10 @@ Apple M2 Pro、16 GiB、内置 APFS SSD，macOS 26.5.1，arm64 发布构建。�
 
 ## 重跑验收
 
-在仓库根目录执行。Rust 单元与集成测试共 29 项；界面脚本使用仓库前端已安装的 Playwright 及本机浏览器。每个脚本建立自己的临时数据目录。
+在仓库根目录执行。Rust 单元与集成测试共 29 项；界面脚本使用桌面测试目录的 Playwright 及本机浏览器。每个脚本建立自己的临时数据目录。
 
 ```sh
+npm ci --prefix desktop/tests
 desktop/bundle.sh
 cargo test --locked --offline --manifest-path desktop/Cargo.toml
 cargo clippy --locked --offline --manifest-path desktop/Cargo.toml --all-targets -- -D warnings

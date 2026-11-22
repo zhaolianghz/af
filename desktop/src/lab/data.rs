@@ -8,12 +8,14 @@ use std::path::Path;
 use crate::model::{Bar, BreakoutRules, Date};
 
 mod csv_import;
+pub(super) mod live;
 pub(crate) mod mcp_study;
 mod replay;
 mod sample;
 #[cfg(test)]
 mod tests;
 
+pub(super) use replay::run_pattern;
 pub use replay::{check, describe, replay};
 
 const SETS: &str = "data_sets";
@@ -97,15 +99,54 @@ pub fn call(db: &mut Connection, _dir: &Path, op: &str, a: &Value) -> Result<Val
         }
         "data.project.select" => select_project(&tx, id(a)?)?,
         "data.project.update" => update_project(&tx, a)?,
-        "data.pool.save" => save_pool(
-            &tx,
-            optional_id(a, "base")?,
-            title(a)?,
-            &parse_members(&a["symbols"])?,
-        )?,
-        "data.pool.copy" => {
-            let src = version(&tx, POOLS, id(a)?)?;
-            save_pool(&tx, None, title(a)?, &parse_members(&src["symbols"])?)?
+        "data.pool.save" | "data.pool.copy" => {
+            let copy = op == "data.pool.copy";
+            let base = if copy {
+                Some(id(a)?)
+            } else {
+                optional_id(a, "base")?
+            };
+            let previous = base
+                .map(|id| version(&tx, POOLS, id))
+                .transpose()?
+                .unwrap_or_default();
+            let members = parse_members(if copy {
+                &previous["symbols"]
+            } else {
+                &a["symbols"]
+            })?;
+            let mut snapshot = json!({"name":title(a)?, "symbols":members});
+            if let Some(periods) = a.get("membership").or_else(|| previous.get("membership")) {
+                let mut periods: Membership = serde_json::from_value(periods.clone())
+                    .context("成分区间应按股票代码列出纳入日与调出日")?;
+                if a.get("membership").is_none() {
+                    periods.retain(|symbol, _| members.contains(symbol));
+                }
+                ensure!(
+                    periods.len() == members.len(),
+                    "各期股票池的每只股票都须提供成分区间"
+                );
+                for symbol in &members {
+                    let ranges = periods
+                        .get_mut(symbol)
+                        .with_context(|| format!("{symbol} 缺少成分区间"))?;
+                    ensure!(!ranges.is_empty(), "{symbol} 缺少成分区间");
+                    ranges.sort();
+                    for (i, (start, end)) in ranges.iter().enumerate() {
+                        parse_date(start)?;
+                        if let Some(end) = end {
+                            parse_date(end)?;
+                            ensure!(start < end, "调出日须晚于纳入日");
+                        }
+                        ensure!(
+                            i == 0 || ranges[i - 1].1.as_ref().is_some_and(|e| e <= start),
+                            "{symbol} 成分区间重叠"
+                        );
+                    }
+                }
+                snapshot["membership"] = json!(periods);
+            }
+            insert_version(&tx, POOLS, if copy { None } else { base }, snapshot)?
         }
         "data.strategy.save" => save_strategy(
             &tx,
@@ -114,6 +155,24 @@ pub fn call(db: &mut Connection, _dir: &Path, op: &str, a: &Value) -> Result<Val
             parse_rules(&a["rules"])?,
             false,
         )?,
+        "data.strategy.from_template" => {
+            let key = a["template"].as_str().context("请选择研究模板")?;
+            let template = strategy_templates()
+                .into_iter()
+                .find(|t| t["key"] == key)
+                .context("未知研究模板")?;
+            let rules = parse_rules(&template["rules"])?;
+            let draft = insert_version(
+                &tx,
+                STRATEGIES,
+                None,
+                json!({
+                    "name": template["name"], "template": key, "rules": rules,
+                    "published": false, "trial": false
+                }),
+            )?;
+            update_project(&tx, &json!({"id":id(a)?, "strategy":id(&draft)?}))?
+        }
         "data.strategy.publish" => {
             let strategy = version(&tx, STRATEGIES, id(a)?)?;
             ensure!(
@@ -305,6 +364,8 @@ fn parse_members(value: &Value) -> Result<Vec<String>> {
     Ok(members)
 }
 
+type Membership = BTreeMap<String, Vec<(String, Option<String>)>>;
+
 fn save_pool(db: &Connection, base: Option<i64>, name: &str, members: &[String]) -> Result<Value> {
     insert_version(db, POOLS, base, json!({"name":name,"symbols":members}))
 }
@@ -420,7 +481,7 @@ pub(super) fn project_id(db: &Connection, requested: Option<i64>) -> Result<i64>
     }
 }
 
-fn project(db: &Connection, id: i64) -> Result<Value> {
+pub(super) fn project(db: &Connection, id: i64) -> Result<Value> {
     db.query_row(
         "SELECT id,name,dataset,pool,strategy,date,symbol,run FROM data_projects WHERE id=?1",
         [id],
@@ -498,6 +559,20 @@ fn update_project(db: &Connection, a: &Value) -> Result<Value> {
     project(db, project_id)
 }
 
+fn strategy_templates() -> [Value; 3] {
+    [
+        json!({"key":"breakout-20-v1", "name":"20 日突破 · 短期放量",
+            "rules": BreakoutRules::default(),
+            "idea":"检验突破近一个月前高时，当日成交量能否达到前一周均量的两倍。"}),
+        json!({"key":"volume-20-v1", "name":"20 日突破 · 月均量确认",
+            "rules":{"n":20,"m":20,"k":1.5},
+            "idea":"固定 20 日前高，把放量基准改为前 20 日均量的 1.5 倍，观察哪些信号发生变化。"}),
+        json!({"key":"channel-55-v1", "name":"55 日突破 · 短期放量",
+            "rules":{"n":55,"m":5,"k":2.0},
+            "idea":"沿用短期放量条件，把前高窗口拉长到 55 日，观察哪些短期新高仍能入选。"}),
+    ]
+}
+
 fn state(db: &Connection) -> Result<Value> {
     let mut stmt = db.prepare(
         "SELECT id,name,dataset,pool,strategy,date,symbol,run FROM data_projects ORDER BY id",
@@ -507,7 +582,7 @@ fn state(db: &Connection) -> Result<Value> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(
         json!({"active":project(db,active_id(db)?)?,"projects":projects,"datasets":versions(db,SETS)?,
-        "pools":versions(db,POOLS)?,"strategies":versions(db,STRATEGIES)?}),
+        "pools":versions(db,POOLS)?,"strategies":versions(db,STRATEGIES)?,"strategy_templates":strategy_templates()}),
     )
 }
 

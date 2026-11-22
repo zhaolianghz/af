@@ -276,6 +276,7 @@ impl BreakoutRules {
 }
 
 impl Pick {
+    #[cfg(test)]
     pub fn qualifies(&self) -> bool {
         self.qualifies_at(BreakoutRules::default().k)
     }
@@ -293,6 +294,7 @@ impl Pick {
     }
 }
 
+#[cfg(test)]
 pub fn assess(
     cfg: &Config,
     days: &[Date],

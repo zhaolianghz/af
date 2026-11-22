@@ -804,3 +804,44 @@ fn comparison_step_persists_the_shared_denominator_for_zero_changes() {
     p["context"]["pool"] = absent["id"].clone();
     assert_eq!(shared(&p), 0);
 }
+
+#[test]
+fn named_screen_plan_and_chat_share_membership_evidence_and_returns() {
+    let l = Lab::new();
+    let p = l.context.clone();
+    let pool = l.call(
+        "data.pool.save",
+        json!({"name":"分期名单","symbols":["600001.SH","000001.SZ"],
+        "membership":{"600001.SH":[[p["end"],null]],"000001.SZ":[[p["start"],p["end"]]]}}),
+    );
+    l.call("data.project.update", json!({"id":1,"pool":pool["id"]}));
+    let session = l.call("chat.create", json!({"project":1}));
+    for (title, tool) in [
+        ("缩量回踩", "quiet-pullback"),
+        ("放量突破", "volume-breakout"),
+    ] {
+        let args =
+            json!({"project":1,"skill":format!("af-{tool}"),"start":p["start"],"end":p["end"]});
+        let plan = l.call("skill.plan", args.clone());
+        let proposal=l.call("chat.ask",json!({"id":session["id"],"context":plan["context"],"text":format!("{title}选股最近20日")}));
+        assert_eq!(proposal["plan"], plan);
+        let run = l.call("skill.run", args);
+        let id = run["id"].as_i64().unwrap();
+        l.wait(id);
+        let result = l.artifact(id, tool);
+        assert_eq!(result["coverage"]["total"], 20);
+        assert_eq!(result["days"][19]["rows"][0]["symbol"], "600001.SH");
+        assert_eq!(
+            result["performance"][1]["t5"]["observed"],
+            result["follow_up"]["t5"]["observed"]
+        );
+        let ask=l.call("chat.ask",json!({"id":session["id"],"context":plan["context"],"text":"解释600001.SH的判定","reference_run":id}));
+        assert_eq!(ask["plan"]["nodes"][1]["tool"], tool);
+        let explain_id = l.start(&ask["plan"]);
+        assert_eq!(l.wait(explain_id)["status"], "success");
+        assert_eq!(
+            l.artifact(explain_id, "explain")["rows"][0]["conditions"],
+            result["days"][19]["rows"][0]["checks"]
+        );
+    }
+}

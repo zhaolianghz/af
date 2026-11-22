@@ -47,8 +47,22 @@ struct Tool {
     output: &'static str,
 }
 
-const EITHER: &[&str] = &["replay", "compare"];
+const EXPLAINABLE: &[&str] = &["replay", "compare", "pattern"];
 const TOOLS: &[Tool] = &[
+    Tool {
+        id: "volume-breakout",
+        title: "放量突破",
+        description: "检查20日前高和5日放量门槛，复核后续收盘。",
+        ports: &[("data", &["data"])],
+        output: "pattern",
+    },
+    Tool {
+        id: "quiet-pullback",
+        title: "缩量回踩",
+        description: "检查趋势、缩量回落及次日收复，复核后续收盘。",
+        ports: &[("data", &["data"])],
+        output: "pattern",
+    },
     Tool {
         id: "load",
         title: "读取数据集",
@@ -81,14 +95,14 @@ const TOOLS: &[Tool] = &[
         id: "explain",
         title: "解释判定",
         description: "引用当日实测数值及历史窗口说明策略判定。",
-        ports: &[("result", EITHER)],
+        ports: &[("result", EXPLAINABLE)],
         output: "explanation",
     },
     Tool {
         id: "report",
         title: "生成复盘摘要",
         description: "将固定快照写成 Markdown 和逐股 CSV。",
-        ports: &[("result", EITHER)],
+        ports: &[("result", &["replay", "compare", "pattern"])],
         output: "report",
     },
 ];
@@ -106,6 +120,9 @@ pub(super) fn template(kind: &str, context: &Value) -> Value {
     fn node(id: &str, tool: &str, inputs: Value) -> Value {
         json!({"id":id,"tool":tool,"version":1,"inputs":inputs,"params":{}})
     }
+    if crate::lab::pattern::Pattern::from_tool(kind).is_some() {
+        return json!({"context":context,"nodes":[node("load","load",json!({})),node(kind,kind,json!({"data":"load"}))]});
+    }
     let mut nodes = vec![
         node("load", "load", json!({})),
         node("check", "check", json!({"data":"load"})),
@@ -121,6 +138,7 @@ pub(super) fn template(kind: &str, context: &Value) -> Value {
                 node("compare", "compare", json!({"a":"replay","b":"replay_b"})),
             ]);
         }
+        "report" => nodes.push(node("report", "report", json!({"result":"replay"}))),
         "explain" => nodes.push(node("explain", "explain", json!({"result":"replay"}))),
         _ => {}
     };
@@ -202,12 +220,16 @@ fn inspect(db: &Connection, raw: &Value) -> std::result::Result<Ready, Vec<Value
             let allowed: &[&str] = match n.tool.as_str() {
                 "check" => &["rules", "strategy"],
                 "explain" => &["date", "symbol"],
+                tool if crate::lab::pattern::Pattern::from_tool(tool).is_some() => &["hits_only"],
                 _ => &[],
             };
             // JSON form bindings may express an empty optional slot as null.
             params.retain(|key, value| !value.is_null() || !allowed.contains(&key.as_str()));
             for key in params.keys().filter(|k| !allowed.contains(&k.as_str())) {
                 errors.push(issue(id, None, format!("工具没有参数 {key}")));
+            }
+            if params.get("hits_only").is_some_and(|v| !v.is_boolean()) {
+                errors.push(issue(id, None, "仅保留入选明细须为布尔值"));
             }
             if let Some(r) = params.get_mut("rules") {
                 if valid_rules(r) {
