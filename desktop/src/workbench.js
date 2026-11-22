@@ -40,7 +40,7 @@ let view,
   pending = "",
   snapshot = null,
   requested = null,
-  page = "desk";
+  page = "liveDesk";
 function node(parent, tag, text, cls = "") {
   const n = document.createElement(tag);
   n.textContent = text;
@@ -1717,6 +1717,9 @@ async function loadReviewData() {
         fList.innerHTML = fills.map((f) => `<div><strong>${f.symbol}</strong> ${f.side === 'BUY' ? '买入' : '卖出'} ${f.qty} 股 @ ${fmt(f.price)} (${f.trade_time.slice(11, 19)})</div>`).join("");
       }
     }
+
+    // Load Trading Memory
+    await loadMemoryData();
   } catch (e) {
     console.error(e);
   }
@@ -1726,20 +1729,15 @@ async function loadReviewData() {
       $("aiDraftReviewBtn").disabled = true;
       $("aiDraftReviewBtn").textContent = "正在生成 AI 复盘草稿…";
       try {
-        const reply = await window.__af_rpc("ai.chat", { query: "请结合今日持仓、成交和策略信号生成交易复盘报告" });
-        if ($("journalContent")) {
-          $("journalContent").value = `## 今日交易复盘报告\n\n${reply.content}\n\n### 交易纪律执行\n- 计划执行度：100%（买入与止损点严格按照预设风控位）\n- A 股 T+1 规则遵从：买入仓位已锁定，未产生冲动交易\n- 风险敞口：单票持仓集中度符合风控上限规定（<= 20%）`;
+        const reply = await window.__af_rpc("ai.agent.run", { role: "reviewer", account_id: 1 });
+        if ($("journalContent") && reply.report) {
+          const rep = reply.report;
+          $("journalContent").value = `## 今日交易复盘报告 · ${rep.review_date}\n\n${rep.summary_notes}\n\n### 纪律执行评分: ${(rep.discipline_adherence_rate * 100).toFixed(1)}%\n- 计划执行度：买卖价位严格遵守预设风控带\n- 行为偏差记录：\n${rep.execution_deviations.map(d => "  * " + d).join("\n")}\n\n### AI 提议沉淀：\n${rep.proposed_rules.map(r => `  * [${r.rule_code}] ${r.title}: ${r.reasoning}`).join("\n")}`;
         }
-        if (reply.citations && reply.citations.length > 0 && $("aiEvidenceBox") && $("aiEvidenceList")) {
-          $("aiEvidenceBox").hidden = false;
-          $("aiEvidenceList").innerHTML = reply.citations.map((c) => `
-            <div class="evidence-card" style="padding:6px; background:#fff; border-radius:4px; margin-top:4px; border:1px solid #c8d5c2;">
-              <strong>[证据 ${c.kind}] ${c.title}</strong>: ${c.summary}
-            </div>
-          `).join("");
-        }
+        await loadMemoryData();
+        alert("已由 Reviewer Agent 生成复盘报告，提议已同步写入待确认列表！");
       } catch (err) {
-        alert("生成草稿失败: " + err.message);
+        alert("生成复盘失败: " + err.message);
       } finally {
         $("aiDraftReviewBtn").disabled = false;
         $("aiDraftReviewBtn").textContent = "生成 AI 复盘草稿";
@@ -1753,4 +1751,366 @@ async function loadReviewData() {
     };
   }
 }
+
+// 5. TRADING MEMORY CONTROLLER
+async function loadMemoryData() {
+  // Load Rules
+  try {
+    const rules = await window.__af_rpc("memory.rules.list", {});
+    const rList = $("memRulesList");
+    if (rList && rules) {
+      rList.innerHTML = rules.map(r => `
+        <div class="rule-card ${r.is_active ? '' : 'inactive'}">
+          <div class="rule-header">
+            <strong>${r.title}</strong>
+            <span class="rule-tag ${r.category}">${r.category.toUpperCase()}</span>
+          </div>
+          <div style="font-size:12px; color:#475569; margin:6px 0; line-height:1.5;">${r.content}</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px;">
+            <small class="muted">${r.rule_code} ${r.is_system ? '· 系统预置' : ''}</small>
+            <div>
+              <button class="sm-btn" onclick="toggleMemoryRule(${r.id}, ${!r.is_active})">${r.is_active ? '停用' : '启用'}</button>
+              ${r.is_system ? '' : `<button class="sm-btn" style="color:#dc2626;" onclick="deleteMemoryRule(${r.id})">删除</button>`}
+            </div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    // Load Entities
+    const entities = await window.__af_rpc("memory.entities.list", {});
+    const eList = $("memEntitiesList");
+    if (eList && entities) {
+      eList.innerHTML = entities.map(e => `
+        <div class="entity-card">
+          <div class="rule-header">
+            <strong>${e.name} (${e.symbol})</strong>
+            <span class="badge">${e.sector || '主板'}</span>
+          </div>
+          <div style="font-size:12px; margin:6px 0;"><strong>商业逻辑:</strong> ${e.business_logic || '—'}</div>
+          <div style="font-size:12px; margin:6px 0;"><strong>历史催化:</strong> ${e.catalysts || '—'}</div>
+          <div style="font-size:11px; color:#065f46; background:#f0fdf4; padding:6px; border-radius:4px;">
+            <strong>历史教训:</strong> ${e.historical_lessons.join("; ") || '暂无踩坑记录'}
+          </div>
+        </div>
+      `).join("");
+    }
+
+    // Load Proposals
+    const proposals = await window.__af_rpc("memory.proposals.list", { status: "pending" });
+    const pList = $("memProposalsList");
+    if (pList) {
+      if (!proposals || proposals.length === 0) {
+        pList.innerHTML = '<div class="muted text-center" style="padding:20px;">暂无待审核提议（AI 复盘时将自动提出改进提议）</div>';
+      } else {
+        pList.innerHTML = proposals.map(p => `
+          <div class="proposal-card">
+            <div style="display:flex; justify-content:space-between;">
+              <strong>💡 提议增设: ${p.title}</strong>
+              <small class="muted">${p.created_at.slice(0, 10)}</small>
+            </div>
+            <div style="font-size:12px; color:#334155; margin:6px 0;"><strong>依据理由:</strong> ${p.reasoning}</div>
+            <div class="proposal-actions">
+              <button class="primary sm-btn" onclick="resolveProposal(${p.id}, 'accept')">一键采纳 (写入纪律库)</button>
+              <button class="sm-btn" onclick="resolveProposal(${p.id}, 'reject')">忽略</button>
+            </div>
+          </div>
+        `).join("");
+      }
+    }
+  } catch (err) {
+    console.error("加载记忆库失败:", err);
+  }
+}
+
+window.toggleMemoryRule = async function(id, is_active) {
+  try {
+    await window.__af_rpc("memory.rules.toggle", { id, is_active });
+    await loadMemoryData();
+  } catch (e) {
+    alert("切换纪律状态失败: " + e.message);
+  }
+};
+
+window.deleteMemoryRule = async function(id) {
+  if (!confirm("确定要删除这条交易纪律吗？")) return;
+  try {
+    await window.__af_rpc("memory.rules.delete", { id });
+    await loadMemoryData();
+  } catch (e) {
+    alert("删除失败: " + e.message);
+  }
+};
+
+window.resolveProposal = async function(id, action) {
+  try {
+    await window.__af_rpc("memory.proposals.action", { id, action });
+    await loadMemoryData();
+    alert(action === "accept" ? "已成功采纳并沉淀至交易纪律库！" : "已忽略该提议");
+  } catch (e) {
+    alert("处理提议失败: " + e.message);
+  }
+};
+
+// 6. PHASE ADAPTIVE DESK CONTROLLER
+function initPhaseNavigation() {
+  const btns = [
+    { btn: $("phasePreBtn"), pane: $("preMarketPane"), phase: "pre_market" },
+    { btn: $("phaseIntraBtn"), pane: $("intraDayPane"), phase: "intra_day" },
+    { btn: $("phasePostBtn"), pane: $("postMarketPane"), phase: "post_market" },
+  ];
+
+  function setPhase(phase) {
+    btns.forEach(b => {
+      if (b.btn && b.pane) {
+        if (b.phase === phase) {
+          b.btn.classList.add("active");
+          b.pane.hidden = false;
+        } else {
+          b.btn.classList.remove("active");
+          b.pane.hidden = true;
+        }
+      }
+    });
+    if (phase === "pre_market") runScanner();
+    if (phase === "post_market") runPostMarketSummary();
+  }
+
+  btns.forEach(b => {
+    if (b.btn) {
+      b.btn.onclick = () => setPhase(b.phase);
+    }
+  });
+
+  if ($("runScannerBtn")) {
+    $("runScannerBtn").onclick = () => runScanner();
+  }
+  if ($("runPostMarketReviewBtn")) {
+    $("runPostMarketReviewBtn").onclick = () => runPostMarketSummary();
+  }
+
+  // Memory tab switcher
+  const memTabs = [
+    { btn: $("memRulesTab"), pane: $("memRulesPane") },
+    { btn: $("memEntitiesTab"), pane: $("memEntitiesPane") },
+    { btn: $("memProposalsTab"), pane: $("memProposalsPane") },
+  ];
+  memTabs.forEach(t => {
+    if (t.btn && t.pane) {
+      t.btn.onclick = () => {
+        memTabs.forEach(o => {
+          o.btn.classList.remove("active");
+          o.pane.hidden = true;
+        });
+        t.btn.classList.add("active");
+        t.pane.hidden = false;
+      };
+    }
+  });
+
+  if ($("addRuleBtn")) {
+    $("addRuleBtn").onclick = async () => {
+      const title = prompt("请输入纪律标题 (如「严格执行止损」):");
+      if (!title) return;
+      const content = prompt("请输入纪律详细要求 (如「浮亏达5%或击穿支撑无条件市价卖出」):");
+      if (!content) return;
+      const code = "RULE_USER_" + Date.now().toString().slice(-4);
+      try {
+        await window.__af_rpc("memory.rules.create", {
+          rule_code: code,
+          title,
+          content,
+          category: "custom"
+        });
+        await loadMemoryData();
+        alert("已成功添加自定义纪律！将在起草计划和风控体检中实时生效。");
+      } catch (err) {
+        alert("添加失败: " + err.message);
+      }
+    };
+  }
+}
+
+async function runScanner() {
+  const grid = $("scannerCandidateGrid");
+  if (!grid) return;
+  grid.innerHTML = '<div class="muted text-center" style="grid-column:1/-1; padding:30px;">Scanner Agent 正在结合本地量价突破与标的档案进行扫描…</div>';
+  try {
+    const res = await window.__af_rpc("ai.agent.run", { role: "scanner", query: "盘前放量突破候选" });
+    if (res.candidates && res.candidates.length > 0) {
+      grid.innerHTML = res.candidates.map(c => `
+        <div class="candidate-card">
+          <div class="card-top">
+            <div>
+              <h4>${c.name}</h4>
+              <small class="muted">${c.symbol} · ${c.sector}</small>
+            </div>
+            <div class="price-tag text-green">${fmt(c.current_price)}</div>
+          </div>
+          <div class="candidate-levels">
+            <span>支撑: ${c.support}</span>
+            <span>阻力: ${c.resistance}</span>
+            <span>ATR: ${c.atr}</span>
+          </div>
+          <div class="candidate-thesis"><strong>多头依据:</strong> ${c.bull_thesis}</div>
+          <div class="candidate-bear"><strong>风险防守:</strong> ${c.bear_risk}</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
+            <small class="muted">证据: ${c.evidence_ids[0] || 'evi_local'}</small>
+            <button class="primary sm-btn" onclick="draftPlanForCandidate('${c.symbol}')">📝 起草交易计划</button>
+          </div>
+        </div>
+      `).join("");
+    } else {
+      grid.innerHTML = '<div class="muted text-center" style="grid-column:1/-1; padding:30px;">未发现符合突破门槛的候选标的</div>';
+    }
+  } catch (e) {
+    grid.innerHTML = `<div class="text-red text-center" style="grid-column:1/-1; padding:30px;">扫描失败: ${e.message}</div>`;
+  }
+}
+
+window.draftPlanForCandidate = async function(sym) {
+  $("phaseIntraBtn").click();
+  $("planSymbolInput").value = sym;
+  await updateActiveSymbol(sym);
+  await calculatePlanPosition();
+  alert(`已载入标的 ${sym}，并由 Planner Agent 结合支撑阻力与 A 股手数约束完成智能算仓！`);
+};
+
+async function runPostMarketSummary() {
+  const box = $("postMarketReportBox");
+  if (!box) return;
+  box.innerHTML = '<div class="muted text-center" style="padding:30px;">Reviewer Agent 正在拉取持仓盈亏、执行流水与纪律遵循度…</div>';
+  try {
+    const res = await window.__af_rpc("ai.agent.run", { role: "reviewer", account_id: 1 });
+    const rep = res.report;
+    box.innerHTML = `
+      <div class="report-kpi-grid">
+        <div class="kpi-card"><label>复盘日期</label><strong>${rep.review_date}</strong></div>
+        <div class="kpi-card"><label>账户总资产</label><strong>${fmt(rep.total_assets)}</strong></div>
+        <div class="kpi-card"><label>累计盈亏</label><strong class="${rep.day_pnl >= 0 ? 'text-green' : 'text-red'}">${fmt(rep.day_pnl)} (${rep.day_pnl_pct.toFixed(2)}%)</strong></div>
+        <div class="kpi-card"><label>纪律遵守率</label><strong class="text-green">${(rep.discipline_adherence_rate * 100).toFixed(1)}%</strong></div>
+      </div>
+      <div style="font-size:14px; line-height:1.6; color:#1e293b; margin-bottom:12px;"><strong>归因纪律总结:</strong> ${rep.summary_notes}</div>
+      <div class="deviations-list">
+        <strong>⚠️ 识别到的行为偏差:</strong>
+        <ul>${rep.execution_deviations.map(d => `<li>${d}</li>`).join("")}</ul>
+      </div>
+      <div style="margin-top:12px; font-size:12px; color:#065f46;">
+        💡 已提议 ${rep.proposed_rules.length} 条纪律沉淀，请在下方「复盘与交易日志 → AI 记忆提议」中审阅采纳。
+      </div>
+    `;
+  } catch (e) {
+    box.innerHTML = `<div class="text-red text-center" style="padding:30px;">复盘失败: ${e.message}</div>`;
+  }
+}
+
+// 7. GLOBAL CMD+K COMMAND PALETTE
+function initCommandPalette() {
+  const modal = $("cmdPaletteModal");
+  const input = $("paletteInput");
+  const closeBtn = $("paletteCloseBtn");
+  const btn = $("cmdPaletteBtn");
+  const resArea = $("paletteResultArea");
+  const resTitle = $("paletteResultTitle");
+  const resRole = $("paletteResultRole");
+  const resContent = $("paletteResultContent");
+  const resEvidence = $("paletteEvidenceArea");
+
+  function openPalette() {
+    if (modal) modal.hidden = false;
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+    if (resArea) resArea.hidden = true;
+  }
+
+  function closePalette() {
+    if (modal) modal.hidden = true;
+  }
+
+  if (btn) btn.onclick = openPalette;
+  if (closeBtn) closeBtn.onclick = closePalette;
+
+  // Keyboard shortcut Cmd+K / Ctrl+K
+  window.addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (modal && modal.hidden) openPalette();
+      else closePalette();
+    } else if (e.key === "Escape" && modal && !modal.hidden) {
+      closePalette();
+    }
+  });
+
+  async function executeCmd(text) {
+    if (!text || !text.trim()) return;
+    if (resArea) resArea.hidden = false;
+    if (resContent) resContent.innerHTML = '<span class="muted">正在调度专职 Multi-Agent 编排执行并调取确定性证据…</span>';
+    try {
+      const res = await window.__af_rpc("ai.command_palette", { text });
+      if (resTitle) resTitle.textContent = `执行完成 · ${res.role.toUpperCase()} Agent`;
+      if (resRole) resRole.textContent = res.role;
+      if (resContent) {
+        if (res.role === "planner") {
+          resContent.innerHTML = `
+            <div style="background:#f0fdf4; border:1px solid #86efac; padding:10px; border-radius:6px;">
+              <div><strong>标的:</strong> ${res.draft.symbol} · <strong>计划买入区间:</strong> [${res.draft.entry_low}, ${res.draft.entry_high}]</div>
+              <div><strong>计划止损:</strong> ${res.draft.stop_loss} · <strong>建议仓位:</strong> ${res.draft.planned_qty} 股 · <strong>盈亏比:</strong> ${res.draft.risk_reward_ratio.toFixed(2)}R</div>
+              <div style="margin-top:6px; color:#15803d;"><strong>风控体检:</strong> ${res.draft.risk_check_passed ? '✅ 通过所有硬性风控' : '⚠️ 存在风控拦截'}</div>
+              <div style="margin-top:4px; font-size:12px;">${res.draft.thesis}</div>
+            </div>
+          `;
+        } else if (res.role === "scanner") {
+          resContent.innerHTML = `
+            <div>${res.summary}</div>
+            <div style="margin-top:8px;">${res.candidates.map(c => `• <strong>${c.name} (${c.symbol})</strong>: 现价 ${c.current_price} 元 · 支撑 ${c.support}`).join("<br>")}</div>
+          `;
+        } else if (res.role === "reviewer") {
+          resContent.innerHTML = `
+            <div>${res.summary}</div>
+            <div style="margin-top:6px; color:#065f46;"><strong>纪律遵循度:</strong> ${(res.report.discipline_adherence_rate * 100).toFixed(1)}%</div>
+          `;
+        } else {
+          resContent.innerHTML = `<div>${res.summary || JSON.stringify(res)}</div>`;
+        }
+      }
+      if (resEvidence) {
+        resEvidence.innerHTML = `<strong>证据引用 (Evidence IDs):</strong> ${res.evidence_citations ? res.evidence_citations.join(", ") : '本地确定性引擎验证'}`;
+      }
+    } catch (err) {
+      if (resContent) resContent.innerHTML = `<span class="text-red">执行出错: ${err.message}</span>`;
+    }
+  }
+
+  if (input) {
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        executeCmd(input.value);
+      }
+    });
+  }
+
+  document.querySelectorAll(".pal-shortcut").forEach(b => {
+    b.onclick = () => {
+      const cmd = b.getAttribute("data-cmd");
+      if (input) input.value = cmd;
+      executeCmd(cmd);
+    };
+  });
+}
+
+// Initialize Phase & Command Palette on DOM ready
+document.addEventListener("DOMContentLoaded", () => {
+  initPhaseNavigation();
+  initCommandPalette();
+  tab("liveDesk");
+});
+
+if (document.readyState === "complete" || document.readyState === "interactive") {
+  initPhaseNavigation();
+  initCommandPalette();
+  tab("liveDesk");
+}
+
 

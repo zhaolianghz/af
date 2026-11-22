@@ -45,6 +45,24 @@ pub fn calculate_position_size(
     stop_loss: f64,
     primary_target: Option<f64>,
 ) -> Result<PositionSizeResult> {
+    calculate_position_size_with_lot_size(
+        total_assets,
+        max_risk_amt,
+        entry_price,
+        stop_loss,
+        primary_target,
+        100,
+    )
+}
+
+pub fn calculate_position_size_with_lot_size(
+    total_assets: f64,
+    max_risk_amt: f64,
+    entry_price: f64,
+    stop_loss: f64,
+    primary_target: Option<f64>,
+    lot_size: u32,
+) -> Result<PositionSizeResult> {
     if total_assets <= 0.0 {
         bail!("总资产必须大于0");
     }
@@ -56,16 +74,17 @@ pub fn calculate_position_size(
         bail!("止损距离过小或无效");
     }
 
+    let lot = if lot_size == 0 { 1.0 } else { lot_size as f64 };
     let raw_shares = max_risk_amt / risk_per_share;
-    let mut planned_qty = (raw_shares / 100.0).floor() as i64 * 100;
-    if planned_qty < 100 {
-        planned_qty = 100; // 最低一手
+    let mut planned_qty = (raw_shares / lot).floor() as i64 * lot as i64;
+    if planned_qty < lot as i64 {
+        planned_qty = lot as i64; // 最低一手
     }
 
     let mut planned_capital = planned_qty as f64 * entry_price;
     // 不超过总资产
     if planned_capital > total_assets {
-        planned_qty = (total_assets / entry_price / 100.0).floor() as i64 * 100;
+        planned_qty = (total_assets / entry_price / lot).floor() as i64 * lot as i64;
         planned_capital = planned_qty as f64 * entry_price;
     }
 

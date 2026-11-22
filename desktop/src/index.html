@@ -21,18 +21,27 @@
         ><strong>AF Selector</strong>
       </div>
       <nav aria-label="工作区">
-        <button id="liveDeskTab"><i aria-hidden="true">⚡</i>今日盯盘</button>
-        <button id="deskTab" aria-current="page"><i aria-hidden="true">▥</i>研究工作台</button>
-        <button id="portfolioTab"><i aria-hidden="true">💼</i>持仓与账本</button>
-        <button id="backtestTab"><i aria-hidden="true">📈</i>组合回测</button>
-        <button id="reviewTab"><i aria-hidden="true">📝</i>复盘与日志</button>
-        <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
-        <button id="skillsTab"><i aria-hidden="true">◈</i>策略中心</button>
-        <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
-        <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
-        <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
-        <button id="archiveTab"><i aria-hidden="true">▤</i>任务与档案</button>
-        <button id="settingsTab"><i aria-hidden="true">⚙</i>行情与调度</button>
+        <div class="nav-section-title">AI 实战工作台</div>
+        <button id="liveDeskTab" aria-current="page"><i aria-hidden="true">⚡</i>今日工作台</button>
+        <button id="backtestTab"><i aria-hidden="true">📈</i>策略与回测实验室</button>
+        <button id="portfolioTab"><i aria-hidden="true">💼</i>账本与风控中心</button>
+        <button id="reviewTab"><i aria-hidden="true">🧠</i>复盘与记忆库</button>
+
+        <div class="nav-section-title" style="margin-top:16px;">配置与档案</div>
+        <button id="settingsTab"><i aria-hidden="true">⚙</i>行情与市场档案</button>
+
+        <details class="legacy-nav-collapse" style="margin-top:12px;">
+          <summary class="legacy-nav-summary"><i aria-hidden="true">▾</i> 离线筛选研究 (旧版)</summary>
+          <div class="legacy-buttons">
+            <button id="deskTab"><i aria-hidden="true">▥</i>盘后选股工作台</button>
+            <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
+            <button id="skillsTab"><i aria-hidden="true">◈</i>策略中心</button>
+            <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
+            <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
+            <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
+            <button id="archiveTab"><i aria-hidden="true">▤</i>任务与档案</button>
+          </div>
+        </details>
       </nav>
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
@@ -43,11 +52,15 @@
     <main>
       <header class="mast">
         <div class="crumb">
-          研究中心 <span>/</span> <b id="location">研究工作台</b>
+          AI 实战工作台 <span>/</span> <b id="location">今日工作台</b>
         </div>
-        <div class="actions"><select id="projectChoice" aria-label="当前研究项目"></select><time id="clock"></time></div>
+        <div class="actions">
+          <button id="cmdPaletteBtn" class="cmd-k-pill" title="快捷键 Cmd+K"><i aria-hidden="true">⌘</i> <b>Cmd+K</b> AI 指挥中心</button>
+          <select id="projectChoice" aria-label="当前研究项目"></select>
+          <time id="clock"></time>
+        </div>
       </header>
-      <section id="desk">
+      <section id="desk" hidden>
         <div class="heading">
           <div>
             <h1>盘后研究工作台</h1>
@@ -281,11 +294,11 @@
         </fieldset>
       </section>
 
-      <!-- LIVE DESK -->
-      <section id="liveDesk" hidden class="live-desk-pane">
+      <!-- LIVE DESK (AI-Native Trading Workbench) -->
+      <section id="liveDesk" class="live-desk-pane">
         <div class="heading">
           <div>
-            <h1>今日盯盘 · 实战工作台</h1>
+            <h1>今日盯盘 · AI 实战工作台</h1>
             <p id="liveSessionStatus"><span class="badge" id="sessionBadge">获取交易时段…</span> <span id="sessionDesc"></span></p>
           </div>
           <div class="actions">
@@ -294,6 +307,30 @@
           </div>
         </div>
 
+        <!-- Adaptive Phase Switcher -->
+        <div class="session-phase-nav">
+          <button class="phase-btn active" id="phaseIntraBtn" data-phase="intra_day">⚡ 盘中监控 (09:30-15:00)</button>
+          <button class="phase-btn" id="phasePreBtn" data-phase="pre_market">🌅 盘前准备 (09:00-09:30)</button>
+          <button class="phase-btn" id="phasePostBtn" data-phase="post_market">🌙 盘后复盘 (15:00-24:00)</button>
+          <span class="phase-tip" id="phaseAutoTip">⏱ 当前按上海时段自动切换</span>
+        </div>
+
+        <!-- Pre-market Adaptive View -->
+        <div id="preMarketPane" hidden class="phase-pane">
+          <div class="card-head" style="margin-bottom:12px;">
+            <div>
+              <h3>🌅 盘前候选标的池与多空研报 (Scanner Agent)</h3>
+              <small class="muted">结合本地量价突破模型与标的长期记忆档案综合生成，严禁模型估算数值</small>
+            </div>
+            <button id="runScannerBtn" class="primary sm-btn">⚡ 重新运行盘前扫描</button>
+          </div>
+          <div class="candidate-grid" id="scannerCandidateGrid">
+            <div class="muted text-center" style="grid-column: 1/-1; padding:30px;">正在扫描核心标的池…</div>
+          </div>
+        </div>
+
+        <!-- Intra-day Adaptive View -->
+        <div id="intraDayPane" class="phase-pane">
         <div class="live-grid">
           <!-- Left: Watchlist & Holdings Real-time Quotes -->
           <div class="live-col-left">
@@ -391,13 +428,28 @@
 
             <div class="alert-stream-card">
               <div class="card-head">
-                <h3>盘中触发预警</h3>
+                <h3>盘中异动与 AI 归因流 (Watcher Agent)</h3>
                 <span class="badge" id="alertCountBadge">0 条</span>
               </div>
               <div class="alert-list" id="alertListContainer">
                 <div class="muted text-center" style="padding:15px 0;">暂无触发事件</div>
               </div>
             </div>
+          </div>
+        </div>
+        </div><!-- End #intraDayPane -->
+
+        <!-- Post-market Adaptive View -->
+        <div id="postMarketPane" hidden class="phase-pane">
+          <div class="card-head" style="margin-bottom:12px;">
+            <div>
+              <h3>🌙 收盘盈亏战报与复盘归因 (Reviewer Agent)</h3>
+              <small class="muted">对照当日交易计划执行率、持仓浮动盈亏，沉淀交易纪律与标的档案</small>
+            </div>
+            <button id="runPostMarketReviewBtn" class="primary sm-btn">📊 一键启动收盘复盘</button>
+          </div>
+          <div id="postMarketReportBox" class="post-market-box">
+            <div class="muted text-center" style="padding:30px;">点击上方按钮一键由 Reviewer Agent 运行收盘复盘</div>
           </div>
         </div>
       </section>
@@ -637,7 +689,68 @@
             </div>
           </div>
         </div>
+
+        <!-- Trading Memory Section -->
+        <div class="memory-section" style="margin-top:32px;">
+          <div class="card-head">
+            <div>
+              <h2>本地分层交易记忆库 (Trading Memory)</h2>
+              <small class="muted">三层本地记忆：Procedural 纪律与风格、Semantic 标的档案、Episodic 情景快照与待确认提议</small>
+            </div>
+            <div class="memory-tabs">
+              <button class="mem-tab active" id="memRulesTab">🛡️ 交易纪律 (Procedural)</button>
+              <button class="mem-tab" id="memEntitiesTab">📖 标的档案 (Semantic)</button>
+              <button class="mem-tab" id="memProposalsTab">💡 AI 记忆提议 (Proposals)</button>
+            </div>
+          </div>
+
+          <!-- Rules Pane -->
+          <div id="memRulesPane" class="mem-pane">
+            <div class="card-head" style="margin-bottom:12px;">
+              <span class="muted">生效中的纪律将直接注入 Agent 提示词并在风控网关中强制执行</span>
+              <button id="addRuleBtn" class="sm-btn">+ 添加自定义纪律</button>
+            </div>
+            <div id="memRulesList" class="mem-rules-grid"></div>
+          </div>
+
+          <!-- Entities Pane -->
+          <div id="memEntitiesPane" hidden class="mem-pane">
+            <div id="memEntitiesList" class="mem-entities-grid"></div>
+          </div>
+
+          <!-- Proposals Pane -->
+          <div id="memProposalsPane" hidden class="mem-pane">
+            <div id="memProposalsList" class="mem-proposals-list">
+              <div class="muted text-center" style="padding:20px;">暂无待审核提议</div>
+            </div>
+          </div>
+        </div>
       </section>
+
+      <!-- Global Cmd+K AI Command Palette Modal -->
+      <div id="cmdPaletteModal" class="palette-backdrop" hidden>
+        <div class="palette-card">
+          <div class="palette-input-wrap">
+            <span class="palette-icon">⌘</span>
+            <input type="text" id="paletteInput" placeholder="输入自然语言指令，如「为贵州茅台起草买入计划」、「扫描放量突破」… (回车执行)">
+            <button id="paletteCloseBtn" class="palette-close">✕</button>
+          </div>
+          <div class="palette-shortcuts">
+            <button class="pal-shortcut" data-cmd="扫描今日放量突破标的">🔍 盘前选股 (Scanner)</button>
+            <button class="pal-shortcut" data-cmd="为 600519 起草买入计划">📝 起草计划 (Planner)</button>
+            <button class="pal-shortcut" data-cmd="今日收盘复盘与纪律归因">📊 收盘复盘 (Reviewer)</button>
+            <button class="pal-shortcut" data-cmd="核对当前交易纪律">🛡️ 纪律库体检</button>
+          </div>
+          <div id="paletteResultArea" class="palette-result" hidden>
+            <div class="card-head">
+              <h4 id="paletteResultTitle">Agent 执行结果</h4>
+              <span class="badge" id="paletteResultRole">AI Agent</span>
+            </div>
+            <div id="paletteResultContent" class="palette-content"></div>
+            <div id="paletteEvidenceArea" class="palette-evidence"></div>
+          </div>
+        </div>
+      </div>
 
       <p id="feedback" role="status" aria-live="polite"></p>
     </main>

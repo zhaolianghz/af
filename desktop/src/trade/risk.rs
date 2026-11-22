@@ -122,4 +122,78 @@ impl RiskGate {
             errors,
         }
     }
+
+    pub fn evaluate_plan(
+        &self,
+        symbol: &str,
+        entry_price: f64,
+        stop_loss: f64,
+        planned_qty: i64,
+        max_risk_amt: f64,
+        total_assets: f64,
+        current_cash: f64,
+        active_rules: &[crate::memory::ProceduralRule],
+    ) -> RiskCheckResult {
+        let mut warnings = Vec::new();
+        let mut errors = Vec::new();
+
+        if entry_price <= 0.0 {
+            errors.push("计划买入价格必须大于0".to_string());
+        }
+        if stop_loss >= entry_price {
+            errors.push(format!(
+                "止损价 ({:.2}) 必须低于买入价 ({:.2})",
+                stop_loss, entry_price
+            ));
+        }
+
+        let plan_val = entry_price * planned_qty as f64;
+        if total_assets > 0.0 {
+            let single_ratio = plan_val / total_assets;
+            if single_ratio > self.config.max_single_stock_ratio {
+                errors.push(format!(
+                    "计划买入金额 ({:.2}) 占总资产比例 {:.1}%，超过单票风控上限 {:.1}%",
+                    plan_val,
+                    single_ratio * 100.0,
+                    self.config.max_single_stock_ratio * 100.0
+                ));
+            }
+
+            // Check max risk per trade (e.g. 2% max portfolio risk)
+            let risk_ratio = max_risk_amt / total_assets;
+            if risk_ratio > 0.025 {
+                warnings.push(format!(
+                    "单笔最大风险敞口 ({:.2}) 占总资金 {:.2}%，偏离保守风控建议 (<=2.0%)",
+                    max_risk_amt,
+                    risk_ratio * 100.0
+                ));
+            }
+        }
+
+        if plan_val > current_cash {
+            warnings.push(format!(
+                "计划所需资金 ({:.2}) 超过当前可用现金 ({:.2})，激活前需确保资金到位",
+                plan_val, current_cash
+            ));
+        }
+
+        // Procedural rules verification
+        for r in active_rules {
+            if r.category == "risk" && r.rule_code == "RULE_RISK_001" {
+                if total_assets > 0.0 && max_risk_amt > total_assets * 0.0201 {
+                    errors.push(format!(
+                        "触发纪律硬约束 [{}]: 预估风险 {:.2} 元超过总资金 2.0% 纪律上限",
+                        r.title, max_risk_amt
+                    ));
+                }
+            }
+        }
+
+        let passed = errors.is_empty();
+        RiskCheckResult {
+            passed,
+            warnings,
+            errors,
+        }
+    }
 }
