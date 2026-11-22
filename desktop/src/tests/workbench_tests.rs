@@ -1,0 +1,310 @@
+use crate::{
+    backtest::engine::{BacktestConfig, BacktestEngine},
+    lab::dsl::{BarData, CmpOp, Condition, Expr},
+    market::{
+        alert::{AlertEngine, AlertRule},
+        feed::{SubscriptionManager, SubscriptionTier, TradingSession, current_session},
+        indicator::{aggregate_bars, atr, boll, ema, macd, sma, volume_ratio},
+        provider::{IntradayBar, MarketQuote},
+    },
+    storage::WorkbenchDb,
+    trade::{
+        broker::{BrokerAdapter, OrderRequest, PaperBroker},
+        ledger::{FeeConfig, LedgerService, calculate_fees},
+        plan::{PlanService, TradePlan, calculate_position_size},
+        risk::{RiskConfig, RiskGate},
+        watchlist::WatchlistService,
+    },
+};
+use chrono::Utc;
+use serde_json::json;
+use std::collections::HashMap;
+use tempfile::tempdir;
+
+#[test]
+fn test_ashare_position_calculator() {
+    let total_assets = 1_000_000.0;
+    let max_risk = 10_000.0; // 1% risk
+    let entry = 100.0;
+    let stop_loss = 95.0; // 5 yuan risk per share
+    let target = 115.0; // 15 yuan reward per share
+
+    let res =
+        calculate_position_size(total_assets, max_risk, entry, stop_loss, Some(target)).unwrap();
+    // 10000 / 5 = 2000 shares (multiple of 100)
+    assert_eq!(res.planned_qty, 2000);
+    assert_eq!(res.planned_capital, 200_000.0);
+    assert_eq!(res.capital_ratio, 0.20);
+    assert_eq!(res.risk_reward_ratio, 3.0); // 15 / 5 = 3.0
+    assert_eq!(res.total_risk_amt, 10_000.0);
+}
+
+#[test]
+fn test_ashare_fees_and_t_plus_one_ledger() {
+    let d = tempdir().unwrap();
+    let wb = WorkbenchDb::open(d.path()).unwrap();
+    let svc = LedgerService::new(&wb.conn);
+
+    // Default paper account has 1,000,000 cash
+    let acc = svc.get_account(1).unwrap();
+    assert_eq!(acc.cash, 1_000_000.0);
+
+    // Fee calculation test
+    let fee_cfg = FeeConfig::default();
+    // Buy 1000 shares @ 100 = 100,000 amount
+    // Commission = 100,000 * 0.00025 = 25.0
+    // Transfer = 100,000 * 0.00001 = 1.0
+    // Stamp = 0
+    let (comm, stamp, trans) = calculate_fees("BUY", 100.0, 1000, &fee_cfg);
+    assert_eq!(comm, 25.0);
+    assert_eq!(stamp, 0.0);
+    assert_eq!(trans, 1.0);
+
+    // Sell 1000 shares @ 100
+    // Stamp = 100,000 * 0.0005 = 50.0
+    let (s_comm, s_stamp, s_trans) = calculate_fees("SELL", 100.0, 1000, &fee_cfg);
+    assert_eq!(s_comm, 25.0);
+    assert_eq!(s_stamp, 50.0);
+    assert_eq!(s_trans, 1.0);
+
+    // Execute Buy
+    let fill = svc
+        .record_fill(1, "600519.SH", "BUY", 1000, 100.0, None, None, None, None)
+        .unwrap();
+    assert_eq!(fill.qty, 1000);
+
+    let summary = svc.get_account_summary(1).unwrap();
+    assert_eq!(summary.positions.len(), 1);
+    let pos = &summary.positions[0];
+    assert_eq!(pos.symbol, "600519.SH");
+    assert_eq!(pos.total_qty, 1000);
+    // A-Share T+1 rule: today's buy CANNOT be sold today!
+    assert_eq!(pos.sellable_qty, 0);
+
+    // Trying to sell today must fail
+    let sell_res = svc.record_fill(1, "600519.SH", "SELL", 500, 105.0, None, None, None, None);
+    assert!(sell_res.is_err());
+    assert!(sell_res.unwrap_err().to_string().contains("T+1 规则限制"));
+}
+
+#[test]
+fn test_risk_gate_limits() {
+    let gate = RiskGate::new(RiskConfig {
+        max_single_stock_ratio: 0.20,
+        max_total_position_ratio: 0.95,
+        min_cash_reserve_ratio: 0.05,
+        max_drawdown_limit: 0.15,
+        block_st_stocks: true,
+    });
+
+    // 1. Single stock ratio exceeded: buying 300,000 out of 1,000,000 total assets (30% > 20%)
+    let res = gate.evaluate_order(
+        "600519.SH",
+        "BUY",
+        3000,
+        100.0,
+        1_000_000.0,
+        1_000_000.0,
+        0.0,
+        0.0,
+        false,
+        false,
+    );
+    assert!(!res.passed);
+    assert!(res.errors[0].contains("单票持仓集中度超限"));
+
+    // 2. ST stock blocked
+    let res_st = gate.evaluate_order(
+        "*ST测试",
+        "BUY",
+        100,
+        10.0,
+        1_000_000.0,
+        1_000_000.0,
+        0.0,
+        0.0,
+        true,
+        false,
+    );
+    assert!(!res_st.passed);
+    assert!(res_st.errors[0].contains("ST/风险警示股"));
+
+    // 3. Limit-up stock blocked
+    let res_up = gate.evaluate_order(
+        "000001.SZ",
+        "BUY",
+        100,
+        10.0,
+        1_000_000.0,
+        1_000_000.0,
+        0.0,
+        0.0,
+        false,
+        true,
+    );
+    assert!(!res_up.passed);
+    assert!(res_up.errors[0].contains("涨停板"));
+}
+
+#[test]
+fn test_paper_broker_integration() {
+    let d = tempdir().unwrap();
+    let wb = WorkbenchDb::open(d.path()).unwrap();
+    let ledger = LedgerService::new(&wb.conn);
+    let broker = PaperBroker::new(ledger, None);
+
+    let req = OrderRequest {
+        account_id: 1,
+        symbol: "600519.SH".into(),
+        side: "BUY".into(),
+        price: 100.0,
+        qty: 1000,
+        plan_id: None,
+        source_run_id: None,
+    };
+
+    let preview = broker.preview_order(&req).unwrap();
+    assert!(preview.risk_check.passed);
+    assert_eq!(preview.total_amount, 100_000.0);
+    assert_eq!(preview.total_fee, 26.0);
+
+    let receipt = broker.submit_order(&req, &preview.confirm_token).unwrap();
+    assert_eq!(receipt.symbol, "600519.SH");
+    assert_eq!(receipt.qty, 1000);
+}
+
+#[test]
+fn test_market_indicators_and_aggregation() {
+    let prices = vec![10.0, 11.0, 12.0, 13.0, 14.0, 15.0];
+    let ma3 = sma(&prices, 3);
+    assert_eq!(ma3[0], None);
+    assert_eq!(ma3[1], None);
+    assert_eq!(ma3[2], Some(11.0)); // (10+11+12)/3
+    assert_eq!(ma3[3], Some(12.0)); // (11+12+13)/3
+
+    let ema3 = ema(&prices, 3);
+    assert!(ema3[2].is_some());
+
+    let (dif, dea, macd_bar) = &macd(&prices, 2, 4, 2)[3];
+    assert!(dif.is_some());
+
+    let bars_1m = vec![
+        IntradayBar {
+            timestamp: "09:31".into(),
+            open: 10.0,
+            high: 11.0,
+            low: 9.9,
+            close: 10.5,
+            volume: 100.0,
+            turnover: 1000.0,
+        },
+        IntradayBar {
+            timestamp: "09:32".into(),
+            open: 10.5,
+            high: 12.0,
+            low: 10.4,
+            close: 11.8,
+            volume: 200.0,
+            turnover: 2300.0,
+        },
+    ];
+    let bars_2m = aggregate_bars(&bars_1m, 2);
+    assert_eq!(bars_2m.len(), 1);
+    assert_eq!(bars_2m[0].open, 10.0);
+    assert_eq!(bars_2m[0].close, 11.8);
+    assert_eq!(bars_2m[0].high, 12.0);
+    assert_eq!(bars_2m[0].low, 9.9);
+    assert_eq!(bars_2m[0].volume, 300.0);
+}
+
+#[test]
+fn test_strategy_dsl_ast() {
+    let bars = vec![
+        BarData {
+            date: "2026-01-01".into(),
+            open: 10.0,
+            high: 11.0,
+            low: 9.0,
+            close: 10.0,
+            volume: 100.0,
+        },
+        BarData {
+            date: "2026-01-02".into(),
+            open: 10.0,
+            high: 11.0,
+            low: 9.0,
+            close: 12.0,
+            volume: 200.0,
+        },
+        BarData {
+            date: "2026-01-03".into(),
+            open: 12.0,
+            high: 14.0,
+            low: 11.5,
+            close: 13.5,
+            volume: 300.0,
+        },
+    ];
+
+    // Condition: Close > Sma(Close, 2)
+    let cond = Condition::Compare {
+        left: Expr::Close,
+        cmp: CmpOp::Gt,
+        right: Expr::Sma(Box::new(Expr::Close), 2),
+    };
+
+    let signals = cond.evaluate(&bars);
+    assert_eq!(signals.len(), 3);
+    assert_eq!(signals[0], false); // MA window not ready
+    assert_eq!(signals[1], true); // 12 > (10+12)/2 = 11
+    assert_eq!(signals[2], true); // 13.5 > (12+13.5)/2 = 12.75
+}
+
+#[test]
+fn test_portfolio_backtest_with_ashare_rules() {
+    let mut bars_map = HashMap::new();
+    let mut calendar = Vec::new();
+
+    let sym = "600519.SH".to_string();
+    let mut bars = Vec::new();
+
+    for i in 1..=30 {
+        let date = format!("2026-01-{:02}", i);
+        calendar.push(date.clone());
+        let close = 100.0 + (i as f64) * 2.0;
+        bars.push(BarData {
+            date,
+            open: close - 1.0,
+            high: close + 2.0,
+            low: close - 2.0,
+            close,
+            volume: 100_000.0,
+        });
+    }
+    bars_map.insert(sym.clone(), bars);
+
+    let entry_cond = Condition::Compare {
+        left: Expr::Close,
+        cmp: CmpOp::Gt,
+        right: Expr::Sma(Box::new(Expr::Close), 5),
+    };
+
+    let engine = BacktestEngine::new(BacktestConfig {
+        initial_cash: 1_000_000.0,
+        max_positions: 5,
+        stop_loss_pct: Some(0.05),
+        take_profit_pct: Some(0.15),
+        max_hold_days: Some(10),
+        commission_rate: 0.00025,
+        stamp_duty_rate: 0.0005,
+        min_commission: 5.0,
+        transfer_rate: 0.00001,
+    });
+
+    let res = engine
+        .run(&[sym], &bars_map, &calendar, &entry_cond, None)
+        .unwrap();
+    assert!(res.total_return_pct > 0.0);
+    assert!(res.daily_nav.len() == 30);
+    assert!(res.trades.len() >= 1);
+}

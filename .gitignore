@@ -11,6 +11,9 @@ $RECYCLE.BIN/
 # --- Editors / IDEs ---
 .idea/
 .vscode/
+.cursor/
+.codegraph/
+.superpowers/
 *.iml
 *.iws
 *.ipr
@@ -22,45 +25,8 @@ nbbuild/
 nbdist/
 .nb-gradle/
 
-# --- Go ---
-# Binaries
-/bin/
-/backend/bin/
-*.exe
-*.exe~
-*.dll
-*.dylib
-*.so
-*.so.*
-*.test
-*.out
-*.cover
-*.coverprofile
-
-# Go workspace
-go.work
-go.work.sum
-
-# Test artifacts
-coverage.txt
-junit.xml
-
-# Dependency directories (vendored or cached)
-/backend/vendor/
-
-# --- Node / Frontend ---
+# Desktop UI test dependencies
 node_modules/
-/frontend/dist/
-/frontend/build/
-/frontend/.vite/
-/frontend/.cache/
-/frontend/.next/
-/frontend/.nuxt/
-/frontend/.svelte-kit/
-/frontend/.parcel-cache/
-/frontend/.turbo/
-/frontend/.eslintcache
-/frontend/.stylelintcache
 
 # Logs
 logs/
@@ -83,7 +49,9 @@ lerna-debug.log*
 # Runtime data
 .runtime/
 data/
-storage/
+!desktop/src/lab/data/
+/storage/
+!desktop/src/storage/
 *.sqlite
 *.sqlite3
 *.db
@@ -93,14 +61,9 @@ storage/
 /build/
 /tmp/
 
-# Docker
-docker-compose.override.yml
-
-# Local runtime config (holds secrets: DB password, LLM key, JWT secret).
-# The tracked template is backend/configs/config.example.yaml.
+# Private configuration retained from the retired Web edition
 backend/configs/config.yaml
 
-# Python sidecar bytecode
 __pycache__/
 *.pyc
 .gstack/

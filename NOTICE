@@ -24,28 +24,7 @@ Third-party attributions
 This product includes software developed by third parties. The
 complete, version-pinned list of dependencies is recorded in:
 
-  - backend/go.sum             (Go modules; see each module's LICENSE)
-  - frontend/package-lock.json (npm packages; see each package's LICENSE)
+  - desktop/Cargo.lock              (Rust crates)
+  - desktop/tests/package-lock.json (desktop UI test tools)
 
-None of the current direct dependencies (gin, gorm, zap, viper,
-go-redis, google/uuid, stretchr/testify, alicebob/miniredis,
-gin-contrib/cors, joho/godotenv, gorm.io/driver/{mysql,sqlite},
-react, react-dom, reactflow, axios, vitest, playwright, etc.) require
-NOTICE propagation — all are licensed under MIT, BSD-2-Clause,
-BSD-3-Clause, ISC, or Apache-2.0 without an attribution clause.
-
-If you add a new dependency that DOES require a NOTICE entry (e.g.
-a copyleft library with an attribution requirement, or an
-Apache-2.0 NOTICE-distributing library like Apache Kafka or
-Apache Tomcat), add a "Third-party NOTICE" subsection below with
-the upstream NOTICE text. See the Apache License, Version 2.0 §4(d)
-for the requirement.
-
-================================================================================
-Bundled / loaded at runtime
-================================================================================
-
-* Swagger UI (served at /docs) is loaded from a CDN at runtime and is
-  not part of the distributed Go binary. Its license is at:
-  https://github.com/swagger-api/swagger-ui/blob/master/LICENSE
-  (Apache-2.0).
+For each dependency, consult the license and notices distributed with its source.
