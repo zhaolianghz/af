@@ -40,7 +40,7 @@ let view,
   pending = "",
   snapshot = null,
   requested = null,
-  page = "desk";
+  page = "liveDesk";
 function node(parent, tag, text, cls = "") {
   const n = document.createElement(tag);
   n.textContent = text;
@@ -2104,6 +2104,13 @@ function initCommandPalette() {
 document.addEventListener("DOMContentLoaded", () => {
   initPhaseNavigation();
   initCommandPalette();
+  tab("liveDesk");
 });
+
+if (document.readyState === "complete" || document.readyState === "interactive") {
+  initPhaseNavigation();
+  initCommandPalette();
+  tab("liveDesk");
+}
 
 

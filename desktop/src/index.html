@@ -21,18 +21,27 @@
         ><strong>AF Selector</strong>
       </div>
       <nav aria-label="工作区">
-        <button id="liveDeskTab"><i aria-hidden="true">⚡</i>今日盯盘</button>
-        <button id="deskTab" aria-current="page"><i aria-hidden="true">▥</i>研究工作台</button>
-        <button id="portfolioTab"><i aria-hidden="true">💼</i>持仓与账本</button>
-        <button id="backtestTab"><i aria-hidden="true">📈</i>组合回测</button>
-        <button id="reviewTab"><i aria-hidden="true">📝</i>复盘与日志</button>
-        <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
-        <button id="skillsTab"><i aria-hidden="true">◈</i>策略中心</button>
-        <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
-        <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
-        <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
-        <button id="archiveTab"><i aria-hidden="true">▤</i>任务与档案</button>
-        <button id="settingsTab"><i aria-hidden="true">⚙</i>行情与调度</button>
+        <div class="nav-section-title">AI 实战工作台</div>
+        <button id="liveDeskTab" aria-current="page"><i aria-hidden="true">⚡</i>今日工作台</button>
+        <button id="backtestTab"><i aria-hidden="true">📈</i>策略与回测实验室</button>
+        <button id="portfolioTab"><i aria-hidden="true">💼</i>账本与风控中心</button>
+        <button id="reviewTab"><i aria-hidden="true">🧠</i>复盘与记忆库</button>
+
+        <div class="nav-section-title" style="margin-top:16px;">配置与档案</div>
+        <button id="settingsTab"><i aria-hidden="true">⚙</i>行情与市场档案</button>
+
+        <details class="legacy-nav-collapse" style="margin-top:12px;">
+          <summary class="legacy-nav-summary"><i aria-hidden="true">▾</i> 离线筛选研究 (旧版)</summary>
+          <div class="legacy-buttons">
+            <button id="deskTab"><i aria-hidden="true">▥</i>盘后选股工作台</button>
+            <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
+            <button id="skillsTab"><i aria-hidden="true">◈</i>策略中心</button>
+            <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
+            <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
+            <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
+            <button id="archiveTab"><i aria-hidden="true">▤</i>任务与档案</button>
+          </div>
+        </details>
       </nav>
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
@@ -43,7 +52,7 @@
     <main>
       <header class="mast">
         <div class="crumb">
-          研究中心 <span>/</span> <b id="location">研究工作台</b>
+          AI 实战工作台 <span>/</span> <b id="location">今日工作台</b>
         </div>
         <div class="actions">
           <button id="cmdPaletteBtn" class="cmd-k-pill" title="快捷键 Cmd+K"><i aria-hidden="true">⌘</i> <b>Cmd+K</b> AI 指挥中心</button>
@@ -51,7 +60,7 @@
           <time id="clock"></time>
         </div>
       </header>
-      <section id="desk">
+      <section id="desk" hidden>
         <div class="heading">
           <div>
             <h1>盘后研究工作台</h1>
@@ -285,8 +294,8 @@
         </fieldset>
       </section>
 
-      <!-- LIVE DESK -->
-      <section id="liveDesk" hidden class="live-desk-pane">
+      <!-- LIVE DESK (AI-Native Trading Workbench) -->
+      <section id="liveDesk" class="live-desk-pane">
         <div class="heading">
           <div>
             <h1>今日盯盘 · AI 实战工作台</h1>

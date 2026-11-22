@@ -102,6 +102,35 @@ textarea:focus-visible {
   display: grid;
   gap: 7px;
 }
+.nav-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7b998a;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 6px 10px 4px;
+}
+.legacy-nav-collapse {
+  margin-top: 10px;
+}
+.legacy-nav-summary {
+  font-size: 11px;
+  color: #8fa89b;
+  cursor: pointer;
+  padding: 6px 10px;
+  border-radius: 4px;
+  user-select: none;
+}
+.legacy-nav-summary:hover {
+  color: #c5d0c8;
+}
+.legacy-buttons {
+  display: flex;
+  flex-direction: column;
+  padding-left: 6px;
+  margin-top: 4px;
+}
+
 .rail nav button {
   display: flex;
   align-items: center;
