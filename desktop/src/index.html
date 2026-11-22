@@ -271,6 +271,54 @@
             >
           </p>
         </fieldset>
+        <fieldset id="llmPanel">
+          <h2>AI 大模型网关与 Agent 配置</h2>
+          <p class="muted">配置大语言模型以驱动 Scanner (盘前扫描)、Planner (交易计划)、Watcher (盘中异动归因) 与 Reviewer (收盘复盘)。未配置时系统全自动运行离线规则引擎。</p>
+          <div class="row">
+            <div>
+              <label for="llmProvider">模型服务商 (Provider)</label>
+              <select id="llmProvider">
+                <option value="deepseek">DeepSeek (默认官方 API)</option>
+                <option value="openai">OpenAI / 兼容接口</option>
+                <option value="qwen">通义千问 (Qwen / DashScope)</option>
+                <option value="ollama">Ollama (本地私有模型)</option>
+                <option value="custom">自定义兼容接口</option>
+              </select>
+            </div>
+            <div>
+              <label for="llmBaseUrl">服务接口地址 (Base URL)</label>
+              <input id="llmBaseUrl" placeholder="https://api.deepseek.com/v1" spellcheck="false" />
+            </div>
+          </div>
+          <label for="llmApiKey">API Key</label>
+          <input id="llmApiKey" type="password" autocomplete="off" placeholder="留空时支持读取环境变量 DEEPSEEK_API_KEY 或 OPENAI_API_KEY" />
+          <small class="muted">密钥保存在本机数据库中。留空或离线时，系统自动无缝降级为确定性规则算法。</small>
+          
+          <div class="row" style="margin-top:10px;">
+            <div>
+              <label for="llmScannerModel">Scanner Agent (盘前候选扫描)</label>
+              <input id="llmScannerModel" value="deepseek-reasoner" />
+            </div>
+            <div>
+              <label for="llmPlannerModel">Planner Agent (策略与计划模型)</label>
+              <input id="llmPlannerModel" value="deepseek-reasoner" />
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <label for="llmWatcherModel">Watcher Agent (盘中快速归因)</label>
+              <input id="llmWatcherModel" value="deepseek-chat" />
+            </div>
+            <div>
+              <label for="llmReviewerModel">Reviewer Agent (收盘复盘提炼)</label>
+              <input id="llmReviewerModel" value="deepseek-reasoner" />
+            </div>
+          </div>
+          <div class="actions" style="margin-top:14px;">
+            <button type="button" id="saveLlmBtn" class="primary">保存模型配置</button>
+            <span id="llmStatus" role="status" class="muted"></span>
+          </div>
+        </fieldset>
       </section>
 
       <!-- LIVE DESK (AI-Native Trading Workbench) -->
@@ -283,6 +331,28 @@
           <div class="actions">
             <span class="chip-balance">模拟账户可用资金: <strong id="liveAccountCash">—</strong></span>
             <button id="liveRefreshBtn">刷新工作台</button>
+          </div>
+        </div>
+
+        <!-- Global Macro & Crypto Indices Ticker Strip -->
+        <div class="global-macro-ticker-strip" id="globalMacroStrip">
+          <div class="macro-strip-header">
+            <div class="macro-strip-title">
+              <span class="macro-globe-icon" aria-hidden="true">🌐</span>
+              <strong>全球主流市场与加密资产</strong>
+              <small class="muted" id="macroStripSubtitle">涵盖 A股、港股、美股三大指、日韩及 7×24h 虚拟货币</small>
+            </div>
+            <div class="macro-tabs" id="macroCategoryTabs" role="tablist" aria-label="市场分类">
+              <button class="macro-tab-btn active" data-cat="all">全部市场</button>
+              <button class="macro-tab-btn" data-cat="CN_A">🇨🇳 A股</button>
+              <button class="macro-tab-btn" data-cat="HK">🇭🇰 港股</button>
+              <button class="macro-tab-btn" data-cat="US">🇺🇸 美股</button>
+              <button class="macro-tab-btn" data-cat="APAC">🇯🇵🇰🇷 亚太</button>
+              <button class="macro-tab-btn" data-cat="CRYPTO">🪙 虚拟货币</button>
+            </div>
+          </div>
+          <div class="macro-indices-track" id="macroIndicesTrack">
+            <div class="muted" style="padding:10px 14px; font-size:12px;">正在加载全球主流股指与加密资产行情…</div>
           </div>
         </div>
 

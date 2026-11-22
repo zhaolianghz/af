@@ -20,14 +20,24 @@ pub struct LlmConfig {
 
 impl Default for LlmConfig {
     fn default() -> Self {
+        let env_key = std::env::var("DEEPSEEK_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .or_else(|_| std::env::var("LLM_API_KEY"))
+            .ok();
+        let env_url = std::env::var("LLM_BASE_URL")
+            .unwrap_or_else(|_| "https://api.deepseek.com/v1".to_string());
         Self {
             provider: "deepseek".to_string(),
-            api_key: None,
-            base_url: "https://api.deepseek.com/v1".to_string(),
-            model_scanner: "deepseek-reasoner".to_string(),
-            model_planner: "deepseek-reasoner".to_string(),
-            model_watcher: "deepseek-chat".to_string(),
-            model_reviewer: "deepseek-reasoner".to_string(),
+            api_key: env_key,
+            base_url: env_url,
+            model_scanner: std::env::var("LLM_MODEL_SCANNER")
+                .unwrap_or_else(|_| "deepseek-reasoner".to_string()),
+            model_planner: std::env::var("LLM_MODEL_PLANNER")
+                .unwrap_or_else(|_| "deepseek-reasoner".to_string()),
+            model_watcher: std::env::var("LLM_MODEL_WATCHER")
+                .unwrap_or_else(|_| "deepseek-chat".to_string()),
+            model_reviewer: std::env::var("LLM_MODEL_REVIEWER")
+                .unwrap_or_else(|_| "deepseek-reasoner".to_string()),
             timeout_sec: 30,
             monthly_budget_tokens: 2_000_000,
             used_tokens: 0,
@@ -60,6 +70,9 @@ impl LlmGateway {
             .as_ref()
             .map(|k| !k.trim().is_empty())
             .unwrap_or(false)
+            || std::env::var("DEEPSEEK_API_KEY").is_ok()
+            || std::env::var("OPENAI_API_KEY").is_ok()
+            || std::env::var("LLM_API_KEY").is_ok()
     }
 
     pub fn complete(
@@ -70,11 +83,16 @@ impl LlmGateway {
     ) -> Result<String> {
         let key = match &self.config.api_key {
             Some(k) if !k.trim().is_empty() => k.clone(),
-            _ => {
-                // Offline fallback mode
-                return Ok(String::new());
-            }
+            _ => std::env::var("DEEPSEEK_API_KEY")
+                .or_else(|_| std::env::var("OPENAI_API_KEY"))
+                .or_else(|_| std::env::var("LLM_API_KEY"))
+                .unwrap_or_default(),
         };
+
+        if key.trim().is_empty() {
+            // Offline fallback mode
+            return Ok(String::new());
+        }
 
         let model = self.get_model_for_role(role);
         let url = format!(

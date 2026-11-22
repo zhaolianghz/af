@@ -1023,10 +1023,81 @@ window.__af_dispatch_batch = function (events) {
 // 1. LIVE DESK CONTROLLER
 let activeLiveSymbol = "600519.SH";
 let currentLivePeriod = "1d";
+let activeMacroCategory = "all";
+let cachedMacroIndices = [];
 
 async function initLiveDesk() {
-  await Promise.all([updateSessionStatus(), updateAccountCash(), loadWatchlistItems(), loadAlertEvents()]);
+  await Promise.all([
+    updateSessionStatus(),
+    updateAccountCash(),
+    loadWatchlistItems(),
+    loadAlertEvents(),
+    loadMacroIndices(),
+  ]);
   renderLiveChart(activeLiveSymbol, currentLivePeriod);
+}
+
+async function loadMacroIndices() {
+  try {
+    const list = await window.__af_rpc("market.macro.indices");
+    cachedMacroIndices = Array.isArray(list) ? list : [];
+    renderMacroIndices();
+  } catch (err) {
+    console.error("Failed to fetch macro indices", err);
+  }
+}
+
+function renderMacroIndices() {
+  const track = $("macroIndicesTrack");
+  if (!track) return;
+  const filtered = activeMacroCategory === "all"
+    ? cachedMacroIndices
+    : cachedMacroIndices.filter((item) => item.category === activeMacroCategory);
+
+  if (!filtered.length) {
+    track.innerHTML = `<div class="muted" style="padding:10px 14px; font-size:12px;">暂无该分类行情数据</div>`;
+    return;
+  }
+
+  track.innerHTML = filtered.map((item) => {
+    const isUp = item.pct_chg > 0;
+    const isDown = item.pct_chg < 0;
+    const chgClass = isUp ? "up" : (isDown ? "down" : "flat");
+    const sign = isUp ? "+" : "";
+    const statusTagClass = item.is_crypto
+      ? "macro-status-tag crypto-pulse"
+      : (item.is_active ? "macro-status-tag live" : "macro-status-tag");
+    const formattedPrice = typeof item.price === "number"
+      ? item.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : item.price;
+
+    return `
+      <div class="macro-index-card" data-symbol="${item.symbol}" data-category="${item.category}" title="${item.name} (${item.symbol}) · ${item.session_desc} · 成交/振幅: ${item.volume_desc}">
+        <div class="macro-card-top">
+          <span class="macro-name">${item.name}</span>
+          <span class="${statusTagClass}">${item.session_desc}</span>
+        </div>
+        <div class="macro-card-bottom">
+          <span class="macro-price">${item.currency_symbol}${formattedPrice}</span>
+          <span class="macro-chg ${chgClass}">${sign}${item.pct_chg.toFixed(2)}%</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  track.querySelectorAll(".macro-index-card").forEach((card) => {
+    card.onclick = () => {
+      const sym = card.dataset.symbol;
+      const found = cachedMacroIndices.find((i) => i.symbol === sym);
+      if (found) {
+        notice(`${found.name} (${found.symbol}): 当前报价 ${found.currency_symbol}${found.price} (涨跌 ${found.pct_chg >= 0 ? "+" : ""}${found.pct_chg}%) · 状态: ${found.session_desc} · 成交: ${found.volume_desc}`);
+        if (found.market_id === "CN_A") {
+          const planSym = $("planSymbolInput");
+          if (planSym) planSym.value = found.symbol;
+        }
+      }
+    };
+  });
 }
 
 async function updateSessionStatus() {
@@ -1480,6 +1551,15 @@ function bindLiveDeskEvents() {
       btn.classList.add("active");
       currentLivePeriod = btn.dataset.period;
       renderLiveChart(activeLiveSymbol, currentLivePeriod);
+    };
+  });
+
+  document.querySelectorAll(".macro-tab-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".macro-tab-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeMacroCategory = btn.dataset.cat;
+      renderMacroIndices();
     };
   });
 }
@@ -2267,11 +2347,84 @@ function initCommandPalette() {
   });
 }
 
+// 8. LLM GATEWAY SETTINGS CONTROLLER
+async function initLlmSettings() {
+  if (!$("llmProvider")) return;
+  try {
+    const cfg = await window.__af_rpc("ai.gateway.config", {});
+    if (cfg) {
+      if ($("llmProvider")) $("llmProvider").value = cfg.provider || "deepseek";
+      if ($("llmBaseUrl")) $("llmBaseUrl").value = cfg.base_url || "https://api.deepseek.com/v1";
+      if ($("llmApiKey") && cfg.api_key) $("llmApiKey").value = cfg.api_key;
+      if ($("llmScannerModel")) $("llmScannerModel").value = cfg.model_scanner || "deepseek-reasoner";
+      if ($("llmPlannerModel")) $("llmPlannerModel").value = cfg.model_planner || "deepseek-reasoner";
+      if ($("llmWatcherModel")) $("llmWatcherModel").value = cfg.model_watcher || "deepseek-chat";
+      if ($("llmReviewerModel")) $("llmReviewerModel").value = cfg.model_reviewer || "deepseek-reasoner";
+    }
+  } catch (e) {
+    console.error("Failed to load LLM config", e);
+  }
+
+  $("saveLlmBtn")?.addEventListener("click", async () => {
+    try {
+      const config = {
+        provider: $("llmProvider")?.value || "deepseek",
+        base_url: $("llmBaseUrl")?.value || "https://api.deepseek.com/v1",
+        api_key: $("llmApiKey")?.value || null,
+        model_scanner: $("llmScannerModel")?.value || "deepseek-reasoner",
+        model_planner: $("llmPlannerModel")?.value || "deepseek-reasoner",
+        model_watcher: $("llmWatcherModel")?.value || "deepseek-chat",
+        model_reviewer: $("llmReviewerModel")?.value || "deepseek-reasoner",
+        timeout_sec: 30,
+        monthly_budget_tokens: 2000000,
+        used_tokens: 0,
+      };
+      await window.__af_rpc("ai.gateway.save_config", { config });
+      if ($("llmStatus")) {
+        $("llmStatus").textContent = "✓ 大模型网关配置已保存生效";
+        setTimeout(() => { if ($("llmStatus")) $("llmStatus").textContent = ""; }, 3000);
+      }
+    } catch (e) {
+      if ($("llmStatus")) $("llmStatus").textContent = "保存失败: " + e.message;
+    }
+  });
+
+  $("llmProvider")?.addEventListener("change", () => {
+    const val = $("llmProvider").value;
+    if (val === "deepseek") {
+      $("llmBaseUrl").value = "https://api.deepseek.com/v1";
+      $("llmScannerModel").value = "deepseek-reasoner";
+      $("llmPlannerModel").value = "deepseek-reasoner";
+      $("llmWatcherModel").value = "deepseek-chat";
+      $("llmReviewerModel").value = "deepseek-reasoner";
+    } else if (val === "openai") {
+      $("llmBaseUrl").value = "https://api.openai.com/v1";
+      $("llmScannerModel").value = "gpt-4o";
+      $("llmPlannerModel").value = "gpt-4o";
+      $("llmWatcherModel").value = "gpt-4o-mini";
+      $("llmReviewerModel").value = "gpt-4o";
+    } else if (val === "qwen") {
+      $("llmBaseUrl").value = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+      $("llmScannerModel").value = "qwen-max";
+      $("llmPlannerModel").value = "qwen-max";
+      $("llmWatcherModel").value = "qwen-turbo";
+      $("llmReviewerModel").value = "qwen-max";
+    } else if (val === "ollama") {
+      $("llmBaseUrl").value = "http://localhost:11434/v1";
+      $("llmScannerModel").value = "qwen2.5:32b";
+      $("llmPlannerModel").value = "qwen2.5:32b";
+      $("llmWatcherModel").value = "qwen2.5:7b";
+      $("llmReviewerModel").value = "qwen2.5:32b";
+    }
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   bindLiveDeskEvents();
   bindBacktestEvents();
   initPhaseNavigation();
   initCommandPalette();
+  initLlmSettings();
   const start = document.body.dataset.startPage;
   if (start === "assistant" || start === "desk") tab(start, harnessWorkspace);
   else tab("liveDesk");

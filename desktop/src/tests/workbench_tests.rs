@@ -338,6 +338,68 @@ fn test_market_profiles_and_multi_market() {
     let hk = MarketProfile::hk();
     assert_eq!(hk.market_id, "HK");
     assert_eq!(hk.currency, "HKD");
+
+    let jp = MarketProfile::jp();
+    assert_eq!(jp.market_id, "JP");
+    assert_eq!(jp.currency, "JPY");
+    assert_eq!(jp.lot_size, 100);
+
+    let kr = MarketProfile::kr();
+    assert_eq!(kr.market_id, "KR");
+    assert_eq!(kr.currency, "KRW");
+    assert_eq!(kr.price_limit_pct, Some(0.30));
+
+    let crypto = MarketProfile::crypto();
+    assert_eq!(crypto.market_id, "CRYPTO");
+    assert_eq!(crypto.currency, "USDT");
+    assert_eq!(crypto.settlement_days, 0);
+
+    let defaults = MarketProfile::default_profiles();
+    assert_eq!(defaults.len(), 6);
+    let ids: Vec<&str> = defaults.iter().map(|p| p.market_id.as_str()).collect();
+    assert!(ids.contains(&"CN_A"));
+    assert!(ids.contains(&"HK"));
+    assert!(ids.contains(&"US"));
+    assert!(ids.contains(&"JP"));
+    assert!(ids.contains(&"KR"));
+    assert!(ids.contains(&"CRYPTO"));
+}
+
+#[test]
+fn test_macro_indices_generation() {
+    use crate::market::generate_macro_indices;
+
+    let quotes = generate_macro_indices();
+    assert!(quotes.len() >= 10);
+
+    // Verify presence of all major markets and crypto
+    let categories: Vec<&str> = quotes.iter().map(|q| q.category.as_str()).collect();
+    assert!(categories.contains(&"CN_A"));
+    assert!(categories.contains(&"HK"));
+    assert!(categories.contains(&"US"));
+    assert!(categories.contains(&"APAC"));
+    assert!(categories.contains(&"CRYPTO"));
+
+    // Verify symbols
+    let symbols: Vec<&str> = quotes.iter().map(|q| q.symbol.as_str()).collect();
+    assert!(symbols.contains(&"000001.SH"));
+    assert!(symbols.contains(&"HSI"));
+    assert!(symbols.contains(&"IXIC"));
+    assert!(symbols.contains(&"N225"));
+    assert!(symbols.contains(&"KOSPI"));
+    assert!(symbols.contains(&"BTCUSDT"));
+    assert!(symbols.contains(&"ETHUSDT"));
+
+    // Check crypto 24/7 flag and positive prices
+    for q in &quotes {
+        assert!(q.price > 0.0);
+        assert!(!q.session_desc.is_empty());
+        if q.category == "CRYPTO" {
+            assert!(q.is_crypto);
+            assert_eq!(q.session_desc, "24/7 交易中");
+            assert!(q.is_active);
+        }
+    }
 }
 
 #[test]

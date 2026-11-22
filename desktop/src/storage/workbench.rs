@@ -324,31 +324,27 @@ impl WorkbenchDb {
         }
 
         // Ensure default market profiles exist
-        let profile_count: i64 =
-            conn.query_row("SELECT count(*) FROM market_profiles", [], |r| r.get(0))?;
-        if profile_count == 0 {
-            let now = Utc::now().to_rfc3339();
-            for prof in crate::market::MarketProfile::default_profiles() {
-                let sessions_json = serde_json::to_string(&prof.sessions)?;
-                let fee_json = serde_json::to_string(&prof.fee_template)?;
-                conn.execute(
-                    "INSERT INTO market_profiles (market_id, name, timezone, currency, lot_size, settlement_days, price_limit_pct, sessions_json, fee_template_json, is_default, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                    params![
-                        prof.market_id,
-                        prof.name,
-                        prof.timezone,
-                        prof.currency,
-                        prof.lot_size,
-                        prof.settlement_days,
-                        prof.price_limit_pct,
-                        sessions_json,
-                        fee_json,
-                        if prof.is_default { 1 } else { 0 },
-                        now
-                    ],
-                )?;
-            }
+        let now = Utc::now().to_rfc3339();
+        for prof in crate::market::MarketProfile::default_profiles() {
+            let sessions_json = serde_json::to_string(&prof.sessions)?;
+            let fee_json = serde_json::to_string(&prof.fee_template)?;
+            conn.execute(
+                "INSERT OR IGNORE INTO market_profiles (market_id, name, timezone, currency, lot_size, settlement_days, price_limit_pct, sessions_json, fee_template_json, is_default, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    prof.market_id,
+                    prof.name,
+                    prof.timezone,
+                    prof.currency,
+                    prof.lot_size,
+                    prof.settlement_days,
+                    prof.price_limit_pct,
+                    sessions_json,
+                    fee_json,
+                    if prof.is_default { 1 } else { 0 },
+                    now
+                ],
+            )?;
         }
 
         // Ensure default procedural memory rules exist
