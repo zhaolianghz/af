@@ -1,4 +1,5 @@
 mod agent;
+mod ai_pick;
 mod lab;
 mod mcp_client;
 mod model;
@@ -61,6 +62,13 @@ fn mcp_command(dir: &Path, store: &Store, req: &Request) -> Result<Value> {
 }
 
 fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
+    if req.action == "aiPick" {
+        let result = ai_pick::call(dir, req.body.as_ref().unwrap_or(&Value::Null), offline);
+        return Ok(match result {
+            Ok(payload) => json!({"action":"aiPick","id":req.id,"payload":payload}),
+            Err(err) => json!({"action":"aiPick","id":req.id,"error":format!("{err:#}")}),
+        });
+    }
     if req.action == "lab" {
         let result = lab::call(dir, req.body.as_ref().context("缺少研究指令")?);
         return Ok(match result {
@@ -167,6 +175,9 @@ fn gui(offline: bool) -> Result<()> {
     let web = WebViewBuilder::new()
         .with_html(
             include_str!("index.html")
+                .replace("<!-- AI_PICK -->", include_str!("ai_pick.html"))
+                .replace("/* AI_PICK_CSS */", include_str!("ai_pick.css"))
+                .replace("// AI_PICK_JS", include_str!("ai_pick.js"))
                 .replace("<!-- RESEARCH -->", include_str!("research.html"))
                 .replace("<!-- STUDIO -->", include_str!("studio.html"))
                 .replace("/* RESEARCH_CSS */", include_str!("research.css"))

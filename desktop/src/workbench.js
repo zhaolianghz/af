@@ -58,17 +58,10 @@ function resetSelection() {
   $("search").value = "";
   $("filter").value = "all";
 }
+const workspacePages = ["desk", "aiPick", "library", "strategy", "assistant", "flows", "archive", "settings"];
 function tab(name) {
   page = name;
-  for (const id of [
-    "desk",
-    "library",
-    "strategy",
-    "assistant",
-    "flows",
-    "archive",
-    "settings",
-  ]) {
+  for (const id of workspacePages) {
     $(id).hidden = id !== name;
     $(id + "Tab").setAttribute("aria-current", id === name ? "page" : "false");
   }
@@ -76,7 +69,14 @@ function tab(name) {
     .textContent.slice(1)
     .trim();
   $("feedback").textContent = "";
+  $("projectChoice").hidden = name === "aiPick";
+  $("railSource").hidden = name === "aiPick";
+  $("railPickScope").hidden = name !== "aiPick";
   if (name === "desk") render();
+  if (name === "aiPick") {
+    aiPick.open();
+    $("pickPrompt").focus();
+  }
   if (name === "archive") {
     archive();
     showJobs().catch(showError);
@@ -85,16 +85,9 @@ function tab(name) {
   if (name === "assistant" || name === "flows")
     Promise.resolve(studioPage(name)).catch(showError);
 }
-for (const name of [
-  "desk",
-  "library",
-  "strategy",
-  "assistant",
-  "flows",
-  "archive",
-  "settings",
-])
+for (const name of workspacePages)
   $(name + "Tab").onclick = () => tab(name);
+$("openAiPick").onclick = () => tab("aiPick");
 function notice(text, error = false) {
   $("feedback").className = error ? "error" : "";
   $("feedback").textContent = text;
@@ -858,8 +851,8 @@ function clock() {
 clock();
 setInterval(clock, 30000);
 window.receive = (msg) => {
-  if (msg.action === "lab") {
-    resolveLab(msg);
+  if (msg.action === "lab" || msg.action === "aiPick") {
+    resolveNativeRequest(msg);
     return;
   }
   if (msg.action === "review") {
@@ -944,4 +937,5 @@ window.receive = (msg) => {
     notice(msg.error || msg.notice, Boolean(msg.error));
 };
 fields();
-post("state");
+if (window.ipc?.postMessage) post("state");
+else $("railSource").textContent = "网页预览";

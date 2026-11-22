@@ -10,6 +10,27 @@ open "target/release/AF Selector.app"
 
 将应用移到准备长期使用的位置，再启用后台任务。开发时也可运行 `cargo run --locked`。如已有在线配置，可用 `open -n "target/release/AF Selector.app" --args --offline` 启动纯离线窗口，沿用自己的研究档案并停用该窗口的在线检查。
 
+## AI 选股
+
+在首页点击「AI 选股」，输入「选出最新价低于 20 元且涨幅大于 3% 的股票」，再点「开始选股」。工作台直接遍历沪深北 A 股行情目录。页面显示模型解析的条件、全市场数量、有效覆盖和候选名单。每只股票列出参与判断的实际值、阈值和快照批次时间。缺少行情或排序字段时，结果会显示缺口以及排名可核验的范围。
+
+在「模型与行情设置」可以填写同花顺 API Key，也可以单独指定兼容行情 MCP 及其凭据。模型密钥和行情密钥按服务地址保存在 macOS 钥匙串。当前版支持快照价格、当日涨跌、成交量额、估值倍数、ST 状态、条件组合及指定字段排名。需要历史序列或未接入字段的条件会提示补充或调整。模型只接收选股条件，逐股计算和证据保存在本机。
+
+Apple Silicon 上用下列命令打包内置千问模型，首次构建会下载并校验模型权重及 llama.cpp。打开应用后可直接在本机解析中文。轻量包可在连接设置填写本机或云端兼容 Chat Completions 的服务地址（含 `/v1`）和实际模型名称。可用的行情字段及分页方式见同花顺文档。[A 股行情快照](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/get_a_share_prices_snapshot.md) · [A 股估值快照](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/get_a_share_valuations_snapshot.md)
+
+```sh
+cd desktop
+./bundle.sh --with-local-model
+open "target/release/AF Selector.app"
+```
+
+在断开外网的环境下，下面的验收会用随包模型解读中文，并通过本机 MCP 遍历合成行情，验证沪深北覆盖、入选依据和数据缺口。真实行情查询使用连接设置中指定的服务和权限。
+
+```sh
+AF_PICK_LOCAL_MODEL_DIR="$PWD/target/release/AF Selector.app/Contents/Resources/AIModel" \
+  cargo test --locked --offline packaged_qwen_interprets_chinese -- --ignored
+```
+
 ## 第一次离线研究
 
 首次启动自动建立离线项目，并用 Rust 对内置的合成日线跑一次筛选。每次运行都固定数据、股票池和策略版本。首页可切换交易日，按股票查看前高、实际成交量、均量和原始日线。「数据与股票池」可以导入自己的 UTF-8 CSV，预览字段、单位和错误行后确认入库。「策略研究」可以调整 N、M、K，试跑后发布策略版本。

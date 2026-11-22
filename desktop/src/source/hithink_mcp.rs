@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod universe;
+
 const CALENDAR: &str = "get_a_share_calendar_trading_days";
 const BATCH: &str = "get_a_share_prices_historical_batch";
 const SINGLE: &str = "get_a_share_prices_historical";
@@ -383,18 +385,9 @@ impl Source<'_> {
 
     fn mcp_session<T>(&self, action: impl FnOnce(&mut Session<'_>) -> Result<T>) -> Result<T> {
         let url = self.cfg.mcp_url().context("请选择 MCP 行情源")?;
-        let mut config = json!({"transport":"http", "url":url, "headers":{}});
-        if let Some(key) = &self.key {
-            if self.cfg.kind == Kind::Mcp && self.cfg.mcp_auth == McpAuth::Bearer {
-                config["headers"]["Authorization"] = json!(format!("Bearer {key}"));
-            } else {
-                config["headers"]["X-api-key"] = json!(key);
-            }
-        }
         let started = Instant::now();
-        with_session(
-            &config,
-            false,
+        self.mcp_session_at(
+            url,
             &|| {
                 ensure!(
                     started.elapsed() < Duration::from_secs(180),
@@ -404,6 +397,23 @@ impl Source<'_> {
             },
             action,
         )
+    }
+
+    fn mcp_session_at<T>(
+        &self,
+        url: &str,
+        poll: &dyn Fn() -> Result<()>,
+        action: impl FnOnce(&mut Session<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut config = json!({"transport":"http", "url":url, "headers":{}});
+        if let Some(key) = &self.key {
+            if self.cfg.kind == Kind::Mcp && self.cfg.mcp_auth == McpAuth::Bearer {
+                config["headers"]["Authorization"] = json!(format!("Bearer {key}"));
+            } else {
+                config["headers"]["X-api-key"] = json!(key);
+            }
+        }
+        with_session(&config, false, poll, action)
     }
 
     pub fn mcp_catalog(&self) -> Result<Value> {

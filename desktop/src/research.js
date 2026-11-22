@@ -1,6 +1,7 @@
-// Promise bridge to the same local Rust dispatcher used by --lab.
-const labReplies = new Map();
-let labSequence = 0,
+// Correlate asynchronous native replies across the lab and the AI screener.
+const nativeReplies = new Map();
+// Leave replies issued by an earlier WebView document outside this document's ID range.
+let nativeSequence = Date.now() * 1000,
   labState = null,
   offlineReport = null,
   replayView = null,
@@ -9,22 +10,25 @@ let deskGeneration = 0,
   symbolGeneration = 0,
   loadedProject = null,
   researchBusy = false;
-function labApi(op, fields = {}) {
-  const id = ++labSequence;
+function nativeRequest(action, op, fields = {}) {
+  const id = ++nativeSequence;
   return new Promise((resolve, reject) => {
-    labReplies.set(id, { resolve, reject });
+    nativeReplies.set(id, { action, resolve, reject });
     try {
-      post("lab", { id, body: { ...fields, op } });
+      post(action, { id, body: { ...fields, op } });
     } catch (e) {
-      labReplies.delete(id);
+      nativeReplies.delete(id);
       reject(e);
     }
   });
 }
-function resolveLab(msg) {
-  const p = labReplies.get(msg.id);
-  if (!p) return;
-  labReplies.delete(msg.id);
+function labApi(op, fields = {}) {
+  return nativeRequest("lab", op, fields);
+}
+function resolveNativeRequest(msg) {
+  const p = nativeReplies.get(msg.id);
+  if (!p || msg.action !== p.action) return;
+  nativeReplies.delete(msg.id);
   if (msg.error) p.reject(new Error(msg.error));
   else p.resolve(msg.payload);
 }
@@ -440,6 +444,8 @@ async function openLabRun(id, day, selectedSymbol, nodeId, navigate = true) {
   }
   const result = await labApi("engine.artifact", { id, node: target.id });
   if (generation !== deskGeneration) return;
+  // Restoring an earlier research task can finish after the user opens AI 选股.
+  if (page === "aiPick") navigate = false;
   if (target.tool === "compare") {
     comparison = {
       id,
@@ -1444,6 +1450,6 @@ function buildSchedules(parent, versions, schedules) {
 $("candleToggle").onchange = plot;
 window.addEventListener(
   "DOMContentLoaded",
-  () => startingDesk().catch(showError),
+  () => { if (window.ipc?.postMessage) startingDesk().catch(showError); },
   { once: true },
 );

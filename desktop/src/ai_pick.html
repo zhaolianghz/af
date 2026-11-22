@@ -1,0 +1,120 @@
+<section id="aiPick" hidden aria-labelledby="pickTitle">
+  <div class="heading">
+    <div>
+      <h1 id="pickTitle">AI 选股</h1>
+      <p>用自然语言描述条件，筛选全 A 股。</p>
+    </div>
+    <div class="actions">
+      <button type="button" id="pickBack">返回工作台</button>
+      <button type="button" id="pickSettingsOpen" aria-haspopup="dialog">模型与行情设置</button>
+    </div>
+  </div>
+  <p id="pickMode" class="pick-notice" hidden></p>
+  <form id="pickForm" class="pick-card">
+    <label class="pick-label" for="pickPrompt">选股条件</label>
+    <textarea id="pickPrompt" rows="3" required
+      placeholder="例如：找出股价低于 20 元的 A 股，按涨跌幅从高到低排出前 10 只。"></textarea>
+    <div class="pick-form-foot">
+      <div id="pickConnection" class="pick-meta"></div>
+      <div class="actions">
+        <button type="button" id="pickCancel" hidden>取消选股</button>
+        <button type="submit" id="pickStart" class="primary">开始选股</button>
+      </div>
+    </div>
+  </form>
+  <div id="pickConnectionIssue" class="pick-notice" hidden>
+    <span id="pickError" role="status"></span>
+    <button type="button" id="pickReconnect" hidden>重新获取状态</button>
+  </div>
+  <article id="pickRun" class="pick-card" hidden aria-labelledby="pickStage">
+    <div class="panelhead">
+      <h2 id="pickStage"></h2>
+      <span id="pickProgressCount" class="pick-meta"></span>
+    </div>
+    <p id="pickRunMessage" role="status" aria-live="polite"></p>
+    <button type="button" id="pickFix" hidden></button>
+    <progress id="pickProgress" aria-label="全 A 股选股进度" hidden></progress>
+    <p id="pickRunPrompt" class="pick-meta"></p>
+    <div id="pickCriteriaBox" hidden>
+      <h3>模型解析的条件</h3>
+      <ul id="pickCriteria"></ul>
+    </div>
+    <p id="pickProvenance" class="pick-meta"></p>
+  </article>
+  <article id="pickResult" class="pick-card" hidden aria-labelledby="pickResultTitle">
+    <h2 id="pickResultTitle">选股结果</h2>
+    <dl class="pick-totals">
+      <div><dt id="pickMatchedLabel">已确认符合条件</dt><dd id="pickMatched"></dd></div>
+      <div><dt>全市场标的</dt><dd id="pickTotal"></dd></div>
+      <div><dt id="pickEvaluatedLabel">已判定</dt><dd id="pickEvaluated"></dd></div>
+      <div><dt>数据不足</dt><dd id="pickMissing"></dd></div>
+    </dl>
+    <p id="pickRange" class="pick-meta"></p>
+    <p id="pickRankNote" class="pick-notice" hidden></p>
+    <p id="pickEmpty" hidden></p>
+    <div id="pickTableWrap" class="pick-table-wrap" hidden>
+      <table aria-label="入选股票与入选依据">
+        <thead><tr>
+          <th scope="col" id="pickRankHeading">排名</th><th scope="col">证券</th><th scope="col">最新价（元）</th>
+          <th scope="col">入选依据</th><th scope="col">快照时间（上海）</th>
+        </tr></thead>
+        <tbody id="pickRows"></tbody>
+      </table>
+    </div>
+    <nav id="pickPager" aria-label="选股结果分页" hidden>
+      <span id="pickPageRange" role="status"></span>
+      <div class="actions"><button id="pickPrev" type="button">上一页</button>
+        <label for="pickPage">页码</label><select id="pickPage"></select>
+        <button id="pickNext" type="button">下一页</button></div>
+    </nav>
+  </article>
+  <dialog id="pickSettings" aria-labelledby="pickSettingsTitle">
+    <form id="pickSettingsForm">
+      <div class="panelhead">
+        <h2 id="pickSettingsTitle">模型与行情设置</h2>
+        <button id="pickSettingsClose" type="button" aria-label="关闭模型与行情设置">关闭</button>
+      </div>
+      <fieldset id="pickSettingsFields">
+        <legend>选股模型</legend>
+        <label for="pickProvider">模型来源</label>
+        <select id="pickProvider"><option value="local">内置本地模型</option>
+          <option value="compatible">自定义模型服务（兼容 OpenAI API）</option></select>
+        <small id="pickLocalHint"></small>
+        <div id="pickModelFields">
+          <label for="pickBase">模型服务地址（含 /v1）</label>
+          <input id="pickBase" type="url" required spellcheck="false" placeholder="http://localhost:11434/v1">
+          <label for="pickModel">模型名称</label>
+          <input id="pickModel" autocomplete="off" spellcheck="false" placeholder="填写模型服务提供的模型 ID">
+          <label for="pickModelKey">模型 API Key（可选）</label>
+          <input id="pickModelKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="pickKeyHint">
+        </div>
+      </fieldset>
+      <fieldset id="pickMarketFields">
+        <legend>全 A 股行情</legend>
+        <label for="pickMarket">行情来源</label>
+        <select id="pickMarket">
+          <option value="auto">自动选择</option>
+          <option value="official">内置同花顺 MCP</option>
+          <option value="custom">自定义行情 MCP</option>
+        </select>
+        <small id="pickAutoHint">优先使用已保存的兼容行情 MCP，其余情况使用内置同花顺。</small>
+        <div id="pickOfficialFields">
+          <label for="pickMarketKey">同花顺 API Key（可选）</label>
+          <input id="pickMarketKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="pickKeyHint">
+        </div>
+        <div id="pickCustomFields" hidden>
+          <label for="pickMarketUrl">自定义行情 MCP 地址</label>
+          <input id="pickMarketUrl" type="url" spellcheck="false" placeholder="https://">
+          <label for="pickMarketAuth">凭据发送方式</label>
+          <select id="pickMarketAuth"><option value="x_api_key">X-api-key</option>
+            <option value="bearer">Authorization · Bearer Token</option></select>
+          <label for="pickCustomMarketKey">自定义行情密钥（可选）</label>
+          <input id="pickCustomMarketKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="pickKeyHint">
+        </div>
+      </fieldset>
+      <small id="pickKeyHint">密钥保存在本机钥匙串，留空可沿用已保存的密钥。</small>
+      <p id="pickSettingsFeedback" class="inlineError" role="status"></p>
+      <div class="pick-settings-actions"><button type="submit" id="pickSettingsSave" class="primary">保存设置</button></div>
+    </form>
+  </dialog>
+</section>

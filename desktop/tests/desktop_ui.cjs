@@ -32,6 +32,8 @@ function desktopHTML() {
     ["/* RESEARCH_CSS */", "research.css"], ["/* STUDIO_CSS */", "studio.css"],
     ["// RESEARCH_JS", "research.js"], ["// STUDIO_JS", "studio.js"],
     ["/* WORKBENCH_CSS */", "workbench.css"], ["// WORKBENCH_JS", "workbench.js"],
+    ["<!-- AI_PICK -->", "ai_pick.html"], ["/* AI_PICK_CSS */", "ai_pick.css"],
+    ["// AI_PICK_JS", "ai_pick.js"],
   ]) {
     assert.ok(html.includes(marker), "Missing native HTML marker " + marker);
     html = html.replace(marker, () => read(file));
@@ -63,7 +65,7 @@ function localWebKit() {
   }
   return webkit;
 }
-async function run(check) {
+async function run(check, { aiPick } = {}) {
   const binary = path.resolve(process.argv[2] || path.join(desktop, "target/debug/af-desktop"));
   fs.accessSync(binary, fs.constants.X_OK);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "af-ui-acceptance-"));
@@ -85,6 +87,10 @@ async function run(check) {
     page.setDefaultTimeout(20000);
     await page.exposeFunction("nativeIPC", async (request) => {
       if (request.action === "state") return { action: "state", view: await native(binary, profile, "--state") };
+      if (request.action === "aiPick" && aiPick) {
+        try { return { action: "aiPick", id: request.id, payload: await aiPick(request) }; }
+        catch (error) { return { action: "aiPick", id: request.id, error: error.message }; }
+      }
       assert.equal(request.action, "lab", "Unexpected native IPC action");
       try { return { action: "lab", id: request.id, payload: await native(binary, profile, "--lab", request.body) }; }
       catch (error) { return { action: "lab", id: request.id, error: error.message }; }

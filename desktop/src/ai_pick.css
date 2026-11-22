@@ -1,0 +1,78 @@
+#aiPick .heading .actions,
+.pick-form-foot .actions { flex-wrap: wrap; }
+.pick-card {
+  padding: 17px 20px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  margin-top: 12px;
+}
+.pick-label { display: block; margin-bottom: 9px; font-weight: 650; }
+#pickPrompt { display: block; width: 100%; min-height: 78px; resize: vertical; line-height: 1.6; }
+.pick-form-foot, #pickPager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+}
+.pick-meta, #pickPager, #pickSettings small {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pick-notice {
+  padding: 10px 13px;
+  margin: 10px 0;
+  background: #fbf1de;
+  border-left: 3px solid #b58647;
+  color: #714c25;
+  overflow-wrap: anywhere;
+}
+#pickReconnect { margin-left: 10px; }
+#pickRun[data-status="error"] { border-color: #c6a16d; }
+#pickRunMessage, #pickEmpty { margin: 9px 0; line-height: 1.6; overflow-wrap: anywhere; }
+#pickRunPrompt, #pickProvenance, #pickRange { margin: 9px 0 0; }
+#pickProgress { width: 100%; height: 7px; accent-color: var(--green); }
+#pickCriteriaBox { margin-top: 13px; }
+#pickCriteriaBox h3 { margin: 0 0 5px; font-size: 13px; }
+#pickCriteria, .pick-reasons { margin: 0; padding-left: 1.35em; line-height: 1.65; }
+.pick-totals { display: grid; grid-template-columns: repeat(4, 1fr); margin: 14px 0 4px; }
+.pick-totals div + div { padding-left: 16px; border-left: 1px solid var(--line); }
+.pick-totals dt { color: var(--muted); font-size: 12px; }
+.pick-totals dd { margin: 5px 0 0; font: 530 24px var(--mono); }
+#pickMatched { color: var(--green); }
+.pick-table-wrap { margin-top: 12px; overflow: auto; max-height: min(62vh, 640px); }
+.pick-table-wrap th, .pick-table-wrap td { text-align: left; vertical-align: top; }
+.pick-table-wrap td { font-variant-numeric: tabular-nums; }
+.pick-table-wrap td:nth-child(4) { min-width: 160px; white-space: normal; overflow-wrap: anywhere; }
+.pick-table-wrap td strong, .pick-table-wrap td small { display: block; }
+.pick-table-wrap td small { margin-top: 3px; }
+#pickPager button:disabled { cursor: default; }
+#pickPage { padding: 5px; font-size: 12px; }
+#pickSettings {
+  width: min(520px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 20px;
+  color: var(--ink);
+  background: var(--paper);
+}
+#pickSettings::backdrop { background: #13251b50; }
+#pickSettings fieldset { padding: 9px 15px 14px; }
+#pickSettings legend { padding: 0 5px; color: var(--green); font-weight: 650; }
+#pickSettings label { display: block; font-size: 12px; font-weight: 600; margin: 8px 0 4px; }
+#pickSettings input, #pickSettings select { width: 100%; }
+#pickSettings small { display: block; margin-top: 5px; }
+#pickSettingsFeedback:empty { display: none; }
+#pickSettingsFeedback { margin: 9px 0 0; }
+.pick-settings-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+@media (max-width: 850px) {
+  .pick-card { padding: 14px; }
+  #desk .heading, #aiPick .heading, #desk .heading .actions { flex-wrap: wrap; }
+  .pick-totals div + div { padding-left: 8px; }
+}

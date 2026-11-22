@@ -12,6 +12,7 @@
       /* WORKBENCH_CSS */
       /* RESEARCH_CSS */
       /* STUDIO_CSS */
+      /* AI_PICK_CSS */
     </style>
   </head>
   <body>
@@ -22,6 +23,7 @@
       </div>
       <nav aria-label="工作区">
         <button id="deskTab" aria-current="page"><i aria-hidden="true">▥</i>研究工作台</button>
+        <button id="aiPickTab"><i aria-hidden="true">✦</i>AI 选股</button>
         <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
         <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
         <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
@@ -32,7 +34,7 @@
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
           >正在读取本地项目</small
-        >
+        ><small id="railPickScope" hidden>沪深北 · 全 A 股</small>
       </div>
     </aside>
     <main>
@@ -50,7 +52,8 @@
           </div>
           <div class="actions">
             <button id="mode">导入我的日线</button
-            ><button id="run" class="primary">运行筛选</button>
+            ><button id="run">运行筛选</button>
+            <button id="openAiPick" class="primary">AI 选股</button>
           </div>
         </div>
         <div id="status" role="status"></div>
@@ -146,6 +149,7 @@
           <div id="changeScope" aria-live="polite"></div>
         </article>
       </section>
+      <!-- AI_PICK -->
       <!-- RESEARCH -->
       <!-- STUDIO -->
       <section id="archive" hidden>
@@ -282,6 +286,7 @@
       // WORKBENCH_JS
       // RESEARCH_JS
       // STUDIO_JS
+      // AI_PICK_JS
     </script>
   </body>
 </html>
