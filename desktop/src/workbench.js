@@ -1194,8 +1194,8 @@ function renderLiveChart(sym, period) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const dpr = window.devicePixelRatio || 1;
-  const parentW = canvas.parentElement.clientWidth || 500;
-  const parentH = 340;
+  const parentW = canvas.parentElement.clientWidth || 540;
+  const parentH = 360;
   canvas.width = parentW * dpr;
   canvas.height = parentH * dpr;
   canvas.style.width = parentW + "px";
@@ -1210,53 +1210,256 @@ function renderLiveChart(sym, period) {
 
   const prices = demoCandles(sym, period);
   const count = prices.length;
-  $("chartSymbolName").textContent = sym;
+  if ($("chartSymbolName")) $("chartSymbolName").textContent = sym;
   const latest = prices[prices.length - 1];
+  const prev = prices.length > 1 ? prices[prices.length - 2] : latest;
   if ($("chartCurrentPrice")) {
     $("chartCurrentPrice").textContent = fmt(latest.close) + " 元";
   }
 
-  const minP = Math.min(...prices.map((p) => p.low)) * 0.99;
-  const maxP = Math.max(...prices.map((p) => p.high)) * 1.01;
+  // Read or auto-calibrate plan parameters
+  let entryP = parseFloat($("planEntryHighInput")?.value || "0");
+  let stopP = parseFloat($("planStopLossInput")?.value || "0");
+  let targetP = parseFloat($("planTakeProfitInput")?.value || "0");
+
+  // Calibrate inputs to current stock price scale if uninitialized or from previous stock
+  if (!(entryP > 0) || Math.abs(entryP - latest.close) / latest.close > 0.45) {
+    entryP = +(latest.close * 0.995).toFixed(2);
+    stopP = +(latest.close * 0.955).toFixed(2);
+    targetP = +(latest.close * 1.075).toFixed(2);
+    if ($("planEntryHighInput")) $("planEntryHighInput").value = entryP;
+    if ($("planStopLossInput")) $("planStopLossInput").value = stopP;
+    if ($("planTakeProfitInput")) $("planTakeProfitInput").value = targetP;
+  }
+
+  // T+1 Recommendation targets & defense
+  const t1Target = +(targetP > 0 ? targetP : latest.close * 1.045).toFixed(2);
+  const t1Defense = +(stopP > 0 ? Math.max(stopP, latest.close * 0.97) : latest.close * 0.96).toFixed(2);
+
+  // Calculate Moving Averages
+  const ma5 = [];
+  const ma20 = [];
+  for (let i = 0; i < count; i++) {
+    if (i >= 4) {
+      const sum5 = prices.slice(i - 4, i + 1).reduce((s, p) => s + p.close, 0);
+      ma5.push({ i, val: sum5 / 5 });
+    }
+    if (i >= 19) {
+      const sum20 = prices.slice(i - 19, i + 1).reduce((s, p) => s + p.close, 0);
+      ma20.push({ i, val: sum20 / 20 });
+    }
+  }
+  const latestMa5 = ma5.length > 0 ? ma5[ma5.length - 1].val : latest.close;
+  const latestMa20 = ma20.length > 0 ? ma20[ma20.length - 1].val : latest.close;
+  const isBull = latestMa5 >= latestMa20 && latest.close >= latestMa5;
+
+  // T+1 Action Directives
+  let t1Action = "持股待涨";
+  let t1Sub = "多头结构完好 · 关注放量突破";
+  let t1Color = "#10b981";
+  const pctGain = ((latest.close - entryP) / entryP) * 100;
+
+  if (latest.close >= t1Target || pctGain >= 4.5) {
+    t1Action = "冲高止盈";
+    t1Sub = "达到目标位 · 次日分批减仓锁定利润";
+    t1Color = "#f59e0b";
+  } else if (latest.close < stopP) {
+    t1Action = "破位防守";
+    t1Sub = "跌破止损位 · 次日竞价保护性撤离";
+    t1Color = "#ef4444";
+  } else if (isBull) {
+    t1Action = "持股待涨";
+    t1Sub = "站稳MA5均线 · 次日上看目标 " + t1Target;
+    t1Color = "#10b981";
+  } else {
+    t1Action = "回踩观望";
+    t1Sub = "暂居均线下方 · 严守防守位 " + t1Defense;
+    t1Color = "#6366f1";
+  }
+
+  // Update DOM lifecycle strip & indicators legend
+  if ($("cyclePreText")) {
+    $("cyclePreText").textContent = "上限 ¥" + fmt(entryP) + " · 止损 ¥" + fmt(stopP);
+  }
+  if ($("cycleIntraText")) {
+    $("cycleIntraText").textContent = "现价 ¥" + fmt(latest.close) + " · " + (isBull ? "MA5多头" : "震荡回调");
+  }
+  if ($("cyclePostText")) {
+    const dev = ((latest.close - entryP) / entryP) * 100;
+    $("cyclePostText").textContent = "收盘 ¥" + fmt(latest.close) + " · " + (dev >= 0 ? "达标 +" : "偏离 ") + dev.toFixed(1) + "%";
+  }
+  if ($("cycleT1Text")) {
+    $("cycleT1Text").textContent = t1Action + " · 目标 ¥" + fmt(t1Target) + " · 防守 ¥" + fmt(t1Defense);
+  }
+  if ($("indMa5")) $("indMa5").textContent = latestMa5.toFixed(2);
+  if ($("indMa20")) $("indMa20").textContent = latestMa20.toFixed(2);
+  if ($("planEntryLvl")) $("planEntryLvl").textContent = fmt(entryP);
+  if ($("planSlLvl")) $("planSlLvl").textContent = fmt(stopP);
+  if ($("planTpLvl")) $("planTpLvl").textContent = fmt(targetP);
+  if ($("planT1Lvl")) $("planT1Lvl").textContent = "¥" + fmt(t1Target) + " (防守 ¥" + fmt(t1Defense) + ")";
+
+  // Layout boundaries
+  const t1ZoneW = Math.max(145, Math.min(185, Math.floor(w * 0.28)));
+  const t1StartX = w - t1ZoneW;
+  const chartLeft = 46;
+  const mainW = t1StartX - chartLeft;
+  const topMargin = 34;
+  const bottomMargin = 48;
+
+  // Y scale calculations
+  const allPrices = [
+    ...prices.map((p) => p.low),
+    ...prices.map((p) => p.high),
+    entryP,
+    stopP,
+    t1Target,
+    t1Defense,
+  ];
+  const minP = Math.min(...allPrices) * 0.992;
+  const maxP = Math.max(...allPrices) * 1.008;
   const range = maxP - minP || 1;
+  const chartH = h - topMargin - bottomMargin;
+  const getY = (val) => (h - bottomMargin) - ((val - minP) / range) * chartH;
 
-  const getY = (val) => h - 50 - ((val - minP) / range) * (h - 90);
-  const candleW = Math.max(3, (w - 60) / count - 3);
+  // Helper for rounded rectangles
+  const roundRect = (rx, ry, rw, rh, rad) => {
+    ctx.beginPath();
+    ctx.moveTo(rx + rad, ry);
+    ctx.arcTo(rx + rw, ry, rx + rw, ry + rh, rad);
+    ctx.arcTo(rx + rw, ry + rh, rx, ry + rh, rad);
+    ctx.arcTo(rx, ry + rh, rx, ry, rad);
+    ctx.arcTo(rx, ry, rx + rw, ry, rad);
+    ctx.closePath();
+  };
 
-  // Grid lines
+  // 1. BACKGROUND & ZONES
+  // Main Chart Grid lines
   ctx.strokeStyle = "#f1f5f9";
   ctx.lineWidth = 1;
   for (let step = 0; step <= 4; step++) {
     const yVal = minP + (range / 4) * step;
     const y = getY(yVal);
     ctx.beginPath();
-    ctx.moveTo(40, y);
-    ctx.lineTo(w - 10, y);
+    ctx.moveTo(chartLeft, y);
+    ctx.lineTo(t1StartX - 4, y);
     ctx.stroke();
 
     ctx.fillStyle = "#94a3b8";
     ctx.font = "10px 'SF Mono', Menlo, Consolas, monospace";
-    ctx.fillText(yVal.toFixed(1), 5, y + 3);
+    ctx.fillText(yVal.toFixed(1), 6, y + 3);
   }
 
-  // Volume Bar scaling
-  const maxVol = Math.max(...prices.map((p) => p.volume)) || 1;
+  // T+1 Strategy Zone Background
+  const t1Grad = ctx.createLinearGradient(t1StartX, 0, w, 0);
+  t1Grad.addColorStop(0, "rgba(99, 102, 241, 0.04)");
+  t1Grad.addColorStop(1, "rgba(16, 185, 129, 0.07)");
+  ctx.fillStyle = t1Grad;
+  ctx.fillRect(t1StartX, 0, t1ZoneW, h);
 
-  // Draw Volume & Candles
+  // T+1 Dividing dashed line
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.5)";
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(t1StartX, 6);
+  ctx.lineTo(t1StartX, h - 6);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Top Zone Headers on Canvas
+  // Main Header
+  ctx.fillStyle = "#475569";
+  ctx.font = "bold 10px sans-serif";
+  ctx.fillText("🌅 盘前规划  ·  ⚡ 盘中监控  ·  🌙 今日收盘", chartLeft, 18);
+
+  // T+1 Zone Top Header Pill
+  ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
+  roundRect(t1StartX + 6, 8, t1ZoneW - 12, 20, 4);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(203, 213, 225, 0.8)";
+  ctx.stroke();
+  ctx.fillStyle = "#0f172a";
+  ctx.font = "bold 10px sans-serif";
+  ctx.fillText("🔮 T+1 次日推荐区", t1StartX + 12, 22);
+
+  // Bottom Timeline label in T+1 zone
+  ctx.fillStyle = "#64748b";
+  ctx.font = "9px sans-serif";
+  ctx.fillText("次日 (T+1) 交易窗口", t1StartX + 12, h - 12);
+
+  // 2. STAGE 1: 🌅 盘前规划 (Pre-Market Overlays)
+  // Shaded planned corridor between entry and stop loss
+  if (entryP > stopP) {
+    const topY = getY(entryP);
+    const botY = getY(stopP);
+    ctx.fillStyle = "rgba(99, 102, 241, 0.04)";
+    ctx.fillRect(chartLeft, topY, mainW - 4, botY - topY);
+  }
+
+  // Entry Upper Line
+  const entryY = getY(entryP);
+  ctx.strokeStyle = "#6366f1";
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(chartLeft, entryY);
+  ctx.lineTo(t1StartX - 4, entryY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Entry Tag
+  ctx.fillStyle = "rgba(238, 242, 255, 0.95)";
+  roundRect(chartLeft + 4, entryY - 14, 108, 14, 3);
+  ctx.fill();
+  ctx.strokeStyle = "#c7d2fe";
+  ctx.stroke();
+  ctx.fillStyle = "#4338ca";
+  ctx.font = "9.5px sans-serif";
+  ctx.fillText("🌅 盘前上限: ¥" + entryP.toFixed(2), chartLeft + 8, entryY - 3);
+
+  // Stop Loss Line
+  const stopY = getY(stopP);
+  ctx.strokeStyle = "#ef4444";
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(chartLeft, stopY);
+  ctx.lineTo(t1StartX - 4, stopY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  // Stop Loss Tag
+  ctx.fillStyle = "rgba(254, 242, 242, 0.95)";
+  roundRect(chartLeft + 4, stopY + 2, 108, 14, 3);
+  ctx.fill();
+  ctx.strokeStyle = "#fecaca";
+  ctx.stroke();
+  ctx.fillStyle = "#b91c1c";
+  ctx.font = "9.5px sans-serif";
+  ctx.fillText("🌅 计划止损: ¥" + stopP.toFixed(2), chartLeft + 8, stopY + 13);
+
+  // 3. STAGE 2: ⚡ 盘中监控 (Intraday Candlesticks, MA, & Volume)
+  const maxVol = Math.max(...prices.map((p) => p.volume)) || 1;
+  const candleStep = (mainW - 12) / count;
+  const candleW = Math.max(3, Math.min(12, candleStep - 2.5));
+
+  let latestCandleX = 0;
+  let latestCandleCloseY = 0;
+
   prices.forEach((p, i) => {
-    const x = 50 + i * (candleW + 3);
+    const x = chartLeft + 6 + i * candleStep + (candleStep - candleW) / 2;
     const openY = getY(p.open);
     const closeY = getY(p.close);
     const highY = getY(p.high);
     const lowY = getY(p.low);
-
     const isUp = p.close >= p.open;
-    ctx.strokeStyle = isUp ? "#ef4444" : "#10b981"; // A-share: Red up, Green down
-    ctx.fillStyle = isUp ? "#ef4444" : "#10b981";
+
+    if (i === count - 1) {
+      latestCandleX = x + candleW / 2;
+      latestCandleCloseY = closeY;
+    }
 
     // Volume bar at bottom
-    const volH = Math.min(30, (p.volume / maxVol) * 30);
-    ctx.fillStyle = isUp ? "rgba(239, 68, 68, 0.3)" : "rgba(16, 185, 129, 0.3)";
+    const volH = Math.min(26, (p.volume / maxVol) * 26);
+    ctx.fillStyle = isUp ? "rgba(239, 68, 68, 0.28)" : "rgba(16, 185, 129, 0.28)";
     ctx.fillRect(x, h - 8 - volH, candleW, volH);
 
     // Candle Wick
@@ -1272,99 +1475,175 @@ function renderLiveChart(sym, period) {
     ctx.fillRect(x, Math.min(openY, closeY), candleW, Math.max(2, Math.abs(closeY - openY)));
   });
 
-  // MA5 and MA20 lines
-  const ma5 = [];
-  const ma20 = [];
-  for (let i = 0; i < count; i++) {
-    if (i >= 4) {
-      const sum5 = prices.slice(i - 4, i + 1).reduce((s, p) => s + p.close, 0);
-      ma5.push({ i, val: sum5 / 5 });
-    }
-    if (i >= 19) {
-      const sum20 = prices.slice(i - 19, i + 1).reduce((s, p) => s + p.close, 0);
-      ma20.push({ i, val: sum20 / 20 });
-    }
-  }
-
-  // Draw MA5 line
+  // MA5 Line
   if (ma5.length > 0) {
     ctx.strokeStyle = "#f59e0b";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ma5.forEach((pt, idx) => {
-      const x = 50 + pt.i * (candleW + 3) + candleW / 2;
+      const x = chartLeft + 6 + pt.i * candleStep + candleStep / 2;
       const y = getY(pt.val);
       if (idx === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     ctx.stroke();
-    if ($("indMa5")) $("indMa5").textContent = ma5[ma5.length - 1].val.toFixed(2);
   }
 
-  // Draw MA20 line
+  // MA20 Line
   if (ma20.length > 0) {
     ctx.strokeStyle = "#2563eb";
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ma20.forEach((pt, idx) => {
-      const x = 50 + pt.i * (candleW + 3) + candleW / 2;
+      const x = chartLeft + 6 + pt.i * candleStep + candleStep / 2;
       const y = getY(pt.val);
       if (idx === 0) ctx.moveTo(x, y);
       else ctx.lineTo(x, y);
     });
     ctx.stroke();
-    if ($("indMa20")) $("indMa20").textContent = ma20[ma20.length - 1].val.toFixed(2);
   }
 
-  // Horizontal Plan overlays
-  const entryP = parseFloat($("planEntryHighInput")?.value || "0");
-  const stopP = parseFloat($("planStopLossInput")?.value || "0");
-  const targetP = parseFloat($("planTakeProfitInput")?.value || "0");
-
-  $("planEntryLvl").textContent = entryP > 0 ? fmt(entryP) : "—";
-  $("planSlLvl").textContent = stopP > 0 ? fmt(stopP) : "—";
-  $("planTpLvl").textContent = targetP > 0 ? fmt(targetP) : "—";
-  if (entryP > 0 && entryP >= minP && entryP <= maxP) {
-    const y = getY(entryP);
-    ctx.strokeStyle = "#6366f1";
-    ctx.setLineDash([4, 4]);
+  // Intraday Pulse Dot & Tag on latest candle
+  if (latestCandleX > 0) {
+    // Outer pulse ring
+    ctx.strokeStyle = "rgba(239, 68, 68, 0.35)";
+    ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(40, y);
-    ctx.lineTo(w - 10, y);
+    ctx.arc(latestCandleX, latestCandleCloseY, 6, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = "#6366f1";
-    ctx.font = "bold 10px sans-serif";
-    ctx.fillText("买入: " + entryP.toFixed(2), w - 85, y - 4);
-  }
-
-  if (stopP > 0 && stopP >= minP && stopP <= maxP) {
-    const y = getY(stopP);
-    ctx.strokeStyle = "#ef4444";
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.moveTo(40, y);
-    ctx.lineTo(w - 10, y);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    // Inner dot
     ctx.fillStyle = "#ef4444";
-    ctx.font = "bold 10px sans-serif";
-    ctx.fillText("止损: " + stopP.toFixed(2), w - 85, y - 4);
+    ctx.beginPath();
+    ctx.arc(latestCandleX, latestCandleCloseY, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Intraday Live Price Tag
+    ctx.fillStyle = "rgba(15, 23, 42, 0.88)";
+    roundRect(latestCandleX - 44, latestCandleCloseY - 22, 88, 16, 3);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 9.5px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("⚡ 现价 ¥" + latest.close.toFixed(2), latestCandleX, latestCandleCloseY - 10);
+    ctx.textAlign = "left";
   }
 
-  if (targetP > 0 && targetP >= minP && targetP <= maxP) {
-    const y = getY(targetP);
-    ctx.strokeStyle = "#10b981";
-    ctx.setLineDash([4, 4]);
+  // 4. STAGE 3: 🌙 盘后复盘 (Post-Market Review & Close Benchmark)
+  if (latestCandleX > 0) {
+    // Vertical settlement dotted line down to volume
+    ctx.strokeStyle = "rgba(100, 116, 139, 0.4)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]);
     ctx.beginPath();
-    ctx.moveTo(40, y);
-    ctx.lineTo(w - 10, y);
+    ctx.moveTo(latestCandleX, latestCandleCloseY + 8);
+    ctx.lineTo(latestCandleX, h - 35);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = "#10b981";
-    ctx.font = "bold 10px sans-serif";
-    ctx.fillText("止盈: " + targetP.toFixed(2), w - 85, y - 4);
+
+    // Benchmark line across from today's candle to T+1 boundary
+    ctx.strokeStyle = "#8b5cf6";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(latestCandleX + 6, latestCandleCloseY);
+    ctx.lineTo(t1StartX - 2, latestCandleCloseY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Post-market close tag
+    ctx.fillStyle = "#7c3aed";
+    ctx.font = "9px sans-serif";
+    ctx.fillText("🌙 今日收盘基准 ¥" + latest.close.toFixed(2), latestCandleX - 35, h - 38);
   }
+
+  // 5. STAGE 4: 🔮 T+1 策略推荐 (T+1 Strategy & Recommendation Zone)
+  const t1EndX = w - 16;
+  const t1TargetY = getY(t1Target);
+  const t1DefenseY = getY(t1Defense);
+
+  // T+1 Projection Cone (Polygon from latest candle to target & defense)
+  if (latestCandleX > 0) {
+    const coneGrad = ctx.createLinearGradient(latestCandleX, 0, t1EndX, 0);
+    coneGrad.addColorStop(0, "rgba(99, 102, 241, 0.12)");
+    coneGrad.addColorStop(1, "rgba(16, 185, 129, 0.16)");
+
+    ctx.fillStyle = coneGrad;
+    ctx.beginPath();
+    ctx.moveTo(latestCandleX, latestCandleCloseY);
+    ctx.lineTo(t1EndX, t1TargetY);
+    ctx.lineTo(t1EndX, t1DefenseY);
+    ctx.closePath();
+    ctx.fill();
+
+    // Upper Projection Line (Target)
+    ctx.strokeStyle = "#10b981";
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(latestCandleX, latestCandleCloseY);
+    ctx.lineTo(t1EndX, t1TargetY);
+    ctx.stroke();
+
+    // Lower Projection Line (Defense)
+    ctx.strokeStyle = "#ef4444";
+    ctx.lineWidth = 1.3;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(latestCandleX, latestCandleCloseY);
+    ctx.lineTo(t1EndX, t1DefenseY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Target point circle & label
+  ctx.fillStyle = "#10b981";
+  ctx.beginPath();
+  ctx.arc(t1EndX, t1TargetY, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#047857";
+  ctx.font = "bold 9.5px sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillText("🎯 T+1 目标: ¥" + t1Target.toFixed(2), t1EndX - 6, t1TargetY - 3);
+
+  // Defense point circle & label
+  ctx.fillStyle = "#ef4444";
+  ctx.beginPath();
+  ctx.arc(t1EndX, t1DefenseY, 3.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#b91c1c";
+  ctx.font = "bold 9.5px sans-serif";
+  ctx.textAlign = "right";
+  ctx.fillText("🛡️ T+1 防守: ¥" + t1Defense.toFixed(2), t1EndX - 6, t1DefenseY + 12);
+  ctx.textAlign = "left";
+
+  // Central T+1 Recommendation Card (Pill)
+  const cardW = t1ZoneW - 20;
+  const cardH = 54;
+  const cardX = t1StartX + 10;
+  const cardY = Math.max(topMargin + 6, Math.min(h - bottomMargin - cardH, (t1TargetY + t1DefenseY) / 2 - cardH / 2));
+
+  // Card background
+  ctx.fillStyle = "#1e1b4b"; // Dark Indigo Terminal Card
+  roundRect(cardX, cardY, cardW, cardH, 6);
+  ctx.fill();
+  ctx.strokeStyle = t1Color;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Card Text
+  ctx.fillStyle = t1Color;
+  ctx.font = "bold 11px sans-serif";
+  ctx.fillText("🔮 T+1 推荐: " + t1Action, cardX + 8, cardY + 17);
+
+  ctx.fillStyle = "#e2e8f0";
+  ctx.font = "9.5px sans-serif";
+  ctx.fillText(t1Sub, cardX + 8, cardY + 33);
+
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "8.5px sans-serif";
+  ctx.fillText("A股T+1规则 · 持仓支持次日离场", cardX + 8, cardY + 46);
 
   ctx.restore();
 }

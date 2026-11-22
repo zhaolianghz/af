@@ -414,15 +414,37 @@
                 <button class="period-btn active" data-period="1d">日线</button>
               </div>
             </div>
+
+            <!-- 盘前、盘中、盘后与 T+1 推荐全生命周期状态条 -->
+            <div class="chart-lifecycle-strip" id="chartLifecycleStrip">
+              <div class="cycle-step step-pre" title="盘前规划">
+                <span class="cycle-badge">🌅 盘前规划</span>
+                <span class="cycle-val" id="cyclePreText">上限 ¥— · 止损 ¥—</span>
+              </div>
+              <div class="cycle-step step-intra" title="盘中监控">
+                <span class="cycle-badge">⚡ 盘中监控</span>
+                <span class="cycle-val" id="cycleIntraText">现价 ¥— · 均线多头</span>
+              </div>
+              <div class="cycle-step step-post" title="盘后复盘">
+                <span class="cycle-badge">🌙 盘后复盘</span>
+                <span class="cycle-val" id="cyclePostText">收盘基准 ¥—</span>
+              </div>
+              <div class="cycle-step step-t1" title="T+1 策略推荐">
+                <span class="cycle-badge">🔮 T+1 推荐</span>
+                <span class="cycle-val" id="cycleT1Text">次日: 冲高止盈 · 目标 ¥—</span>
+              </div>
+            </div>
+
             <div class="chart-canvas-container">
-              <canvas id="liveChartCanvas" height="340"></canvas>
+              <canvas id="liveChartCanvas" height="360"></canvas>
             </div>
             <div class="chart-indicators-legend">
               <span class="tag-ind tag-ma5">MA5: <b id="indMa5">—</b></span>
               <span class="tag-ind tag-ma20">MA20: <b id="indMa20">—</b></span>
               <span class="tag-ind tag-entry">买入上限: <b id="planEntryLvl">—</b></span>
-              <span class="tag-ind tag-sl">止损位: <b id="planSlLvl">—</b></span>
-              <span class="tag-ind tag-tp">止盈位: <b id="planTpLvl">—</b></span>
+              <span class="tag-ind tag-sl">计划止损: <b id="planSlLvl">—</b></span>
+              <span class="tag-ind tag-tp">目标止盈: <b id="planTpLvl">—</b></span>
+              <span class="tag-ind tag-t1">🔮 T+1 推荐: <b id="planT1Lvl">—</b></span>
             </div>
           </div>
 
