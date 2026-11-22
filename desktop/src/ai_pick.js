@@ -30,6 +30,7 @@ const aiPick = (() => {
   }
   function applyState(state) {
     settings = state.settings;
+    marketProfiles.setList(state.mcpProfiles);
     source = state.source;
     offline = state.offline;
     localAvailable = state.localAvailable === true;
@@ -145,6 +146,7 @@ const aiPick = (() => {
     for (const criterion of criteria) node($("pickCriteria"), "li", criterion);
     $("pickProvenance").textContent = [
       run.model && "模型 " + run.model, run.source && "行情 " + marketName(run.source),
+      run.result?.fallback_from && "东方财富未完成查询，已切换到腾讯财经",
       run.started_at && "发起于 " + stamp(run.started_at) + " 上海",
     ].filter(Boolean).join("　·　");
     if (run.result) renderResult();
@@ -221,10 +223,16 @@ const aiPick = (() => {
     $("pickModelFields").hidden = local;
     for (const id of ["pickBase", "pickModel", "pickModelKey"]) $(id).disabled = local;
     $("pickAutoHint").hidden = market !== "auto";
-    $("pickOfficialFields").hidden = market === "custom";
-    $("pickCustomFields").hidden = market !== "custom";
-    $("pickMarketUrl").required = market === "custom";
-    $("pickMarketUrl").disabled = market !== "custom";
+    $("pickKeyHint").hidden = local;
+    $("pickProfileFields").hidden = !isMcpSource(market);
+    $("pickProfile").required = market === "mcp" && !(settings.market === "mcp" && settings.marketUrl);
+    $("pickTdxHint").hidden = market !== "tdx_mcp";
+  }
+  function fillProfile() {
+    const market = $("pickMarket").value;
+    marketProfiles.fill($("pickProfile"), market === settings.market ? settings.marketProfile : "", market);
+    if (market === "mcp" && market === settings.market && settings.marketUrl && !settings.marketProfile)
+      $("pickProfile").options[0].text = "使用已保存的 MCP 连接";
   }
   function showSettings() {
     if (!ready) return;
@@ -234,9 +242,8 @@ const aiPick = (() => {
     $("pickBase").value = settings.base || defaultBase;
     $("pickModel").value = settings.model || "";
     $("pickMarket").value = settings.market || "auto";
-    $("pickMarketUrl").value = settings.marketUrl || "";
-    $("pickMarketAuth").value = settings.marketAuth || "x_api_key";
-    for (const id of ["pickModelKey", "pickMarketKey", "pickCustomMarketKey"]) $(id).value = "";
+    fillProfile();
+    $("pickModelKey").value = "";
     $("pickSettingsFeedback").textContent = "";
     connectionFields();
     $("pickSettings").showModal();
@@ -249,11 +256,13 @@ const aiPick = (() => {
       model: provider === "local" ? settings.model || "" : $("pickModel").value.trim(),
     };
     if (provider === "compatible" && $("pickModelKey").value) fields.modelKey = $("pickModelKey").value;
-    if (market === "custom") {
-      fields.marketUrl = $("pickMarketUrl").value.trim();
-      fields.marketAuth = $("pickMarketAuth").value;
-      if ($("pickCustomMarketKey").value) fields.customMarketKey = $("pickCustomMarketKey").value;
-    } else if ($("pickMarketKey").value) fields.marketKey = $("pickMarketKey").value;
+    if (isMcpSource(market)) {
+      fields.marketProfile = $("pickProfile").value;
+      if (!fields.marketProfile && market === "mcp" && market === settings.market && settings.marketUrl) {
+        fields.marketUrl = settings.marketUrl;
+        fields.marketAuth = settings.marketAuth;
+      }
+    }
     return fields;
   }
   async function submit(op, fields) {
@@ -319,12 +328,12 @@ const aiPick = (() => {
   $("pickSettingsClose").onclick = () => $("pickSettings").close();
   $("pickSettings").oncancel = (event) => { if (mutation === "save") event.preventDefault(); };
   $("pickSettings").onclose = () => {
-    for (const id of ["pickModelKey", "pickMarketKey", "pickCustomMarketKey"]) $(id).value = "";
+    $("pickModelKey").value = "";
   };
   $("pickProvider").onchange = connectionFields;
-  $("pickMarket").onchange = connectionFields;
+  $("pickMarket").onchange = () => { fillProfile(); connectionFields(); };
+  $("pickProfileEdit").onclick = () => marketProfiles.open($("pickMarket").value, $("pickProfile"));
   $("pickBase").oninput = () => { $("pickModelKey").value = ""; };
-  $("pickMarketUrl").oninput = $("pickMarketAuth").onchange = () => { $("pickCustomMarketKey").value = ""; };
   $("pickSettingsForm").onsubmit = (event) => { event.preventDefault(); submit("save", saveFields()); };
   return { open };
 })();

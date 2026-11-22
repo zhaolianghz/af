@@ -77,7 +77,7 @@ fn tool_calls(requests: &[String]) -> Vec<(&str, Value)> {
 
 #[test]
 fn endpoint_and_key_identity_preserve_legacy_sources_and_isolate_custom_auth() {
-    assert_eq!(Config::default().kind, Kind::HithinkMcp);
+    assert_eq!(Config::default().kind, Kind::Tencent);
     let mut old = serde_json::to_value(Config {
         kind: Kind::Hithink,
         ..Config::default()
@@ -219,7 +219,7 @@ fn switching_custom_auth_refetches_calendar_and_daily_bars_for_the_same_screen()
 }
 
 #[test]
-fn discovery_can_be_anonymous_while_official_quote_calls_require_credentials() {
+fn discovery_is_anonymous_and_only_legacy_rest_requires_a_local_key() {
     let (url, requests) = session(vec![schema(CALENDAR), schema(SNAPSHOT)], vec![]);
     let cfg = Config {
         kind: Kind::Mcp,
@@ -229,23 +229,33 @@ fn discovery_can_be_anonymous_while_official_quote_calls_require_credentials() {
     let catalog = Source::with_key(&cfg, None).mcp_catalog().unwrap();
     assert_eq!(
         catalog["capabilities"],
-        json!({"calendar":true,"history":false,"snapshot":true})
+        json!({"calendar":true,"history":false,"snapshot":true,"universe":false,"question":false})
     );
     for request in requests.join().unwrap() {
         let headers = request.to_ascii_lowercase();
         assert!(!headers.contains("x-api-key:") && !headers.contains("authorization:"));
     }
-    let cfg = Config::default();
-    let anonymous = Source::with_key(&cfg, None);
-    let when = day();
-    for err in [
-        anonymous.calendar(when).err(),
-        anonymous.bars(when, when).err(),
-        anonymous.mcp_snapshot().err(),
-        anonymous.mcp_call(CALENDAR, &json!({})).err(),
+    for kind in [
+        Kind::Eastmoney,
+        Kind::Tencent,
+        Kind::HithinkMcp,
+        Kind::TdxMcp,
     ] {
-        assert!(err.unwrap().to_string().contains("API Key"));
+        let cfg = Config {
+            kind,
+            ..Config::default()
+        };
+        Source::with_key(&cfg, None).require_market_key().unwrap();
     }
+    let legacy = Config {
+        kind: Kind::Hithink,
+        ..Config::default()
+    };
+    assert!(
+        Source::with_key(&legacy, None)
+            .require_market_key()
+            .is_err()
+    );
 }
 
 #[test]

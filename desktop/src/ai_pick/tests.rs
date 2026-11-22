@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Request, dispatch};
+use crate::{Request, dispatch, store::Store};
 use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
@@ -56,17 +56,33 @@ fn exercise(local: bool) {
     let (_server, base) = fixture(dir.path());
     let initial = invoke(dir.path(), json!({"op":"state"}));
     assert!(initial["run"].is_null());
+    crate::market_mcp::import(
+        dir.path(),
+        &json!({"mcpServers":{
+            "本机测试行情":{"url":format!("{base}/mcp/a-share")}
+        }}),
+    )
+    .unwrap();
     let prefs = invoke(
         dir.path(),
         json!({"op":"save","provider":if local {"local"} else {"compatible"},
-        "base":format!("{base}/v1"),"model":"fixture","market":"custom","marketUrl":format!("{base}/mcp/a-share")}),
+        "base":format!("{base}/v1"),"model":"fixture","market":"mcp","marketProfile":"本机测试行情"}),
     );
-    assert_eq!(prefs["settings"]["market"], "custom");
+    assert_eq!(prefs["settings"]["market"], "mcp");
     assert!(Store::open(dir.path()).unwrap().config().unwrap().is_none());
     let run = invoke(
         dir.path(),
         json!({"op":"start","prompt":"选出最新价低于20元且涨幅大于3%的股票"}),
     );
+    // Replacing the name during planning must not switch this run away from its
+    // captured loopback connection. The replacement has no live server.
+    crate::market_mcp::import(
+        dir.path(),
+        &json!({"mcpServers":{
+            "本机测试行情":{"url":"https://unavailable.example.invalid/mcp"}
+        }}),
+    )
+    .unwrap();
     let start = Instant::now();
     let done = loop {
         let next = invoke(dir.path(), json!({"op":"poll","runId":run["id"]}));
@@ -183,4 +199,78 @@ fn preferences_and_offline_boundary_do_not_require_a_watchlist() {
         .contains("离线")
     );
     assert!(call(dir.path(), &json!({"op":"save","provider":"compatible","base":"http://remote.invalid/v1","model":"m"}),false).is_err());
+}
+
+#[test]
+fn saved_legacy_connections_and_builtins_resolve_without_a_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        invoke(dir.path(), json!({"op":"state"}))["source"]
+            .as_str()
+            .unwrap()
+            .contains("东方财富")
+    );
+    for (alias, market) in [("custom", "mcp"), ("official", "hithink_mcp")] {
+        let saved = invoke(
+            dir.path(),
+            json!({"op":"save","market":alias,"marketUrl":"http://localhost:9000/mcp","marketAuth":"bearer"}),
+        );
+        assert_eq!(saved["settings"]["market"], market);
+        if alias == "custom" {
+            assert_eq!(saved["settings"]["marketUrl"], "http://localhost:9000/mcp");
+        }
+    }
+    for (kind, label) in [("eastmoney", "东方财富"), ("tencent", "腾讯财经")] {
+        let saved = invoke(dir.path(), json!({"op":"save","market":kind}));
+        assert_eq!(saved["source"], label);
+        assert_eq!(saved["settings"]["marketProfile"], "");
+    }
+    assert!(
+        call(
+            dir.path(),
+            &json!({"op":"save","market":"mcp","marketProfile":"不存在"}),
+            false
+        )
+        .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires packaged Qwen and live public market data"]
+fn packaged_qwen_screens_the_live_public_a_share_market() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let run = call(
+        dir.path(),
+        &json!({"op":"start","prompt":"选出最新价大于1元的股票，按成交额从高到低取前3只"}),
+        false,
+    )?;
+    let start = Instant::now();
+    let done = loop {
+        let next = call(dir.path(), &json!({"op":"poll","runId":run["id"]}), false)?;
+        if !matches!(next["status"].as_str(), Some("planning" | "loading")) {
+            break next;
+        }
+        ensure!(start.elapsed() < Duration::from_secs(300), "全市场选股超时");
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    ensure!(done["status"] == "done", "{}", done["message"]);
+    let result = &done["result"];
+    let rows = result["candidates"].as_array().context("缺少候选记录")?;
+    ensure!(
+        result["total"].as_u64().is_some_and(|n| n > 3000) && rows.len() == 3,
+        "全市场覆盖或排名结果异常"
+    );
+    for row in rows {
+        ensure!(
+            row["reasons"].as_array().is_some_and(|r| !r.is_empty())
+                && row["quote_ms"].as_i64().is_some(),
+            "缺少行情证据"
+        );
+    }
+    println!(
+        "{}",
+        json!({"source":done["source"],"model":done["model"],"total":result["total"],"evaluated":result["evaluated"],
+        "missing":result["missing"],"matched":result["matched"],"candidates":rows,"criteria":done["criteria"]})
+    );
+    Ok(())
 }

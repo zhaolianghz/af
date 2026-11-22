@@ -99,10 +99,6 @@ impl Metric {
         let value = if value == 0.0 { 0.0 } else { value };
         format!("{value}{}", self.unit)
     }
-
-    fn needs_valuations(&self) -> bool {
-        self.source == Source::Valuation
-    }
 }
 
 // This catalog is also sent to the planner, so every field has one unit and source.
@@ -209,11 +205,11 @@ impl Filter {
         }
     }
 
-    fn needs_valuations(&self) -> bool {
+    fn uses_source(&self, source: Source) -> bool {
         match self {
-            Self::Compare { metric, .. } => metric.needs_valuations(),
+            Self::Compare { metric, .. } => metric.source == source,
             Self::All(children) | Self::Any(children) => {
-                children.iter().any(Self::needs_valuations)
+                children.iter().any(|child| child.uses_source(source))
             }
         }
     }
@@ -396,13 +392,13 @@ struct Candidate<'a> {
 }
 
 impl Candidate<'_> {
-    fn into_json(self, rank: Option<usize>) -> Value {
+    fn into_json(self, rank: Option<usize>, uses_valuations: bool) -> Value {
         json!({
             "symbol": self.row.symbol,
             "name": self.row.name,
             "price": self.row.values.get("last_price").filter(|v| v.is_finite()),
             "quote_ms": self.row.quote_ms,
-            "valuation_ms": self.row.valuation_ms,
+            "valuation_ms": self.row.valuation_ms.filter(|_| uses_valuations),
             "reasons": self.reasons,
             "rank": rank,
         })
@@ -478,9 +474,15 @@ impl Plan {
         })
     }
 
+    fn uses_source(&self, source: Source) -> bool {
+        self.filter.as_ref().is_some_and(|f| f.uses_source(source))
+            || self.sort.iter().any(|s| s.metric.source == source)
+    }
     pub fn needs_valuations(&self) -> bool {
-        self.filter.as_ref().is_some_and(Filter::needs_valuations)
-            || self.sort.iter().any(|s| s.metric.needs_valuations())
+        self.uses_source(Source::Valuation)
+    }
+    pub fn needs_names(&self) -> bool {
+        self.uses_source(Source::Name)
     }
 
     pub fn has_sort(&self) -> bool {
@@ -510,6 +512,7 @@ impl Plan {
     }
 
     pub fn screen(&self, rows: &[Row]) -> Result<Value> {
+        let uses_valuations = self.needs_valuations();
         let mut rankable = Vec::new();
         let mut without_sort = Vec::new();
         let mut predicate_missing = 0;
@@ -607,9 +610,13 @@ impl Plan {
                     .reasons
                     .push(format!("{}，{position}", values.join("，")));
             }
-            candidates.push(candidate.into_json(rank));
+            candidates.push(candidate.into_json(rank, uses_valuations));
         }
-        candidates.extend(without_sort.into_iter().map(|c| c.into_json(None)));
+        candidates.extend(
+            without_sort
+                .into_iter()
+                .map(|c| c.into_json(None, uses_valuations)),
+        );
         let missing = predicate_missing + sort_missing;
         Ok(json!({
             "evaluated": rows.len() - missing,

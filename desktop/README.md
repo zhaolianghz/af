@@ -14,9 +14,9 @@ open "target/release/AF Selector.app"
 
 在首页点击「AI 选股」，输入「选出最新价低于 20 元且涨幅大于 3% 的股票」，再点「开始选股」。工作台直接遍历沪深北 A 股行情目录。页面显示模型解析的条件、全市场数量、有效覆盖和候选名单。每只股票列出参与判断的实际值、阈值和快照批次时间。缺少行情或排序字段时，结果会显示缺口以及排名可核验的范围。
 
-在「模型与行情设置」可以填写同花顺 API Key，也可以单独指定兼容行情 MCP 及其凭据。模型密钥和行情密钥按服务地址保存在 macOS 钥匙串。当前版支持快照价格、当日涨跌、成交量额、估值倍数、ST 状态、条件组合及指定字段排名。需要历史序列或未接入字段的条件会提示补充或调整。模型只接收选股条件，逐股计算和证据保存在本机。
+东财和腾讯财经是内置行情源，打开即可查询。「模型与行情设置」默认选择东方财富，读取失败时用腾讯财经重新扫描。也可以固定使用其中一个源。每次结果标明实际来源和行情时间。模型只接收选股条件，逐股判断与证据保存在本机。可筛价格、涨跌幅、成交量额、服务提供的估值指标和 ST 状态，也可按指定字段排名。缺少指定口径的字段计入数据不足。
 
-Apple Silicon 上用下列命令打包内置千问模型，首次构建会下载并校验模型权重及 llama.cpp。打开应用后可直接在本机解析中文。轻量包可在连接设置填写本机或云端兼容 Chat Completions 的服务地址（含 `/v1`）和实际模型名称。可用的行情字段及分页方式见同花顺文档。[A 股行情快照](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/get_a_share_prices_snapshot.md) · [A 股估值快照](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/get_a_share_valuations_snapshot.md)
+Apple Silicon 上用下列命令打包内置千问模型，首次构建会下载并校验模型权重及 llama.cpp。打开应用后可直接在本机解析中文。轻量包可在连接设置填写本机或云端兼容 Chat Completions 的服务地址（含 `/v1`）和实际模型名称。同花顺 MCP 的可用字段和分页方式见其工具文档。[A 股行情快照](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/get_a_share_prices_snapshot.md) · [A 股估值快照](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/get_a_share_valuations_snapshot.md)
 
 ```sh
 cd desktop
@@ -50,18 +50,26 @@ printf '%s\n' '{"op":"data.state"}' | target/release/af-desktop --lab
 
 ## 在线行情连接
 
-1. 打开「行情与调度」，选择「同花顺 MCP」或「同花顺 · 官方 API」，输入有 A 股日线和交易日历权限的 API Key。点击「保存并筛选」可立即跑一次，或者先保存设置、测试连接。两个官方入口共用 macOS 钥匙串中的同花顺密钥，终端运行也支持 `HITHINK_FINANCE_API_KEY`。
+1. 打开「行情与调度」。首次设置的盘后日线源为「腾讯财经」，也可选「东方财富」。内置源直接读取该服务的基准指数交易日期和个股日线。也可以在这里选用已配置的行情 MCP。点击「保存并筛选」立即执行，或先保存设置并测试行情源。
 2. 填写要筛选的股票代码和复权口径，设置上海时区的盘后时间。默认时间为 16:30，初始股票池中的两只股票仅用于配置示例。
 3. 保存后点击「运行筛选」。首次拉取所需的 21 个交易日日线。当前收盘价须严格超过前 20 个交易日的最高价，且当前成交量至少为前 5 个交易日均量的两倍，均量须大于零。每条入选记录都保存这两项对比的实际值。
 4. 启用「后台筛选」后，用户登录会话中的 LaunchAgent 每 5 分钟检查到期任务，退出窗口后仍然有效。在应用里可停用。若移动了已启用的应用，重新停用、启用以更新路径。
 
-### 接入同花顺 MCP
+### 接入同花顺、通达信或其他行情 MCP
 
-新工作区的预设指向同花顺官方 A 股服务 `https://fuyao.aicubes.cn/mcp/a-share`。打开「行情与调度」即可点击「发现行情工具」，匿名查看官方公开的目录和参数。取行情时填写 Key 并保存设置，然后查询股票池快照或运行盘后筛选。快照显示最新价和该批数据的就绪时间。筛选使用交易日历和历史日线。服务提供批量日线时每批最多查询 10 个代码，仅提供逐股日线时按股票取数。账户权限、复权口径和缺失日线会影响能否完成筛选。[同花顺 MCP 接入说明](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp.md) · [官方 A 股工具目录](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp/a-share/README.md)
+在「AI 选股 → 模型与行情设置」或「行情与调度」选择对应 MCP，点击「管理 MCP 配置」。可以粘贴或选择服务商提供的 JSON 文件，导入后点击「发现服务工具」「使用此连接」，再保存选择。工作台支持 Streamable HTTP 和 stdio，会读取配置中的请求头、命令参数和环境变量。需要认证的服务使用导入配置里的凭据。工作台只展示连接名称与传输方式。
+
+同花顺预设指向官方 A 股服务。可先浏览公开目录，再使用已授权的 MCP 配置访问行情。通达信官方问小达公布的工具支持单只证券问答，在工具发现后可以直接输入证券问题。可访问已登录通达信 TQ 终端的本地 MCP 服务可另行导入，工作台按服务公布的目录、交易日历和日线能力取数。[同花顺官方接入说明](https://github.com/Hithink-Tech-Org/Financial-API/blob/main/docs/mcp.md) · [通达信问小达](https://vip.tdx.com.cn/site/app/pc-mall/main.html#/page_product_mcp) · [通达信本地 MCP 适配项目](https://github.com/adambbhe/TDX-local-MCP)
+
+例如，下面的配置可以连接问小达。
+
+```json
+{"mcpServers":{"tdx":{"type":"http","url":"https://mcp.tdx.com.cn:3001/mcp"}}}
+```
 
 在 MCP 面板选择新建研究项目，可保存最近最多 60 个已到期交易日的日历和日线。项目保留数据来源、工具名、原始字段和复权口径，使用已保存的股票池和默认放量突破策略。打开「研究助手」询问“解释最后一天的入选结果”，或在「工作流」运行回放。两个入口都读取该项目冻结的数据版本，断开行情服务后仍可复核同一次判定。
 
-其他支持 Streamable HTTP 的 MCP 服务可选「自定义 MCP」并填写完整 HTTPS 地址。本机服务可使用回环 HTTP 地址。可选择按地址和认证方式保存的 X-api-key 或 Bearer Token，也可连接无需密钥的服务。在发现结果中选择已公布的工具，按其输入结构填写 JSON 对象并执行，即可查看返回值。自动行情功能识别以下同花顺 A 股接口契约。
+「其他行情 MCP」可导入自定义连接。在工具目录中选择已公布的工具，按其输入结构填写 JSON 对象并执行即可查看返回值。工作台对同花顺兼容服务识别以下工具。
 
 | 功能 | 工具 |
 | --- | --- |

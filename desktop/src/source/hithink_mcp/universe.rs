@@ -277,19 +277,35 @@ impl Source<'_> {
             self.cfg.kind == Kind::HithinkMcp,
             "行情 MCP 未提供 A 股代码目录"
         );
+        if let Some(dir) = &self.dir {
+            ensure!(
+                self.profile
+                    .as_ref()
+                    .is_some_and(|cfg| cfg["url"] == "https://fuyao.aicubes.cn/mcp/a-share"),
+                "所选 MCP 未提供 A 股代码目录"
+            );
+            let profile = crate::market_mcp::resolve(dir, "hithink-finance-meta")?;
+            ensure!(
+                profile["url"].as_str() == Some(OFFICIAL_META),
+                "已导入的同花顺目录服务地址不匹配"
+            );
+            return crate::mcp_client::with_session(&profile, false, poll, |meta| {
+                let catalog = meta.discover()?;
+                read_directory(meta, &catalog, checkpoint)
+            });
+        }
         self.mcp_session_at(OFFICIAL_META, poll, |meta| {
             let catalog = meta.discover()?;
             read_directory(meta, &catalog, checkpoint)
         })
     }
 
-    pub fn ai_universe(
+    pub(in crate::source) fn hithink_universe(
         &self,
         valuations: bool,
         progress: &dyn Fn(usize, usize) -> Result<()>,
     ) -> Result<Universe> {
         self.require_market_key()?;
-        let url = self.cfg.mcp_url().context("全 A 股筛选需要 MCP 行情源")?;
         let position = Cell::new((0, 0));
         let last_report = Cell::new(Instant::now());
         let interrupted = Cell::new(false);
@@ -308,7 +324,7 @@ impl Source<'_> {
             Ok(())
         };
         report(0, 0)?;
-        self.mcp_session_at(url, &poll, |session| {
+        self.screen_session(&poll, |session| {
             let catalog = session.discover()?;
             if valuations {
                 advertised(&catalog, VALUATIONS)?;

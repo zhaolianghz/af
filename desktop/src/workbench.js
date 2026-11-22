@@ -1,6 +1,9 @@
 const $ = (id) => document.getElementById(id);
 const sources = {
-  hithink: "同花顺 API",
+  eastmoney: "东方财富",
+  tencent: "腾讯财经",
+  tdx_mcp: "通达信 MCP",
+  hithink: "同花顺 API（原有连接）",
   hithink_mcp: "同花顺 MCP",
   mcp: "自定义行情 MCP",
   http: "自定义 HTTP",
@@ -8,7 +11,6 @@ const sources = {
   sample: "合成示例",
   import: "本地导入",
 };
-const officialMcpAddress = "https://fuyao.aicubes.cn/mcp/a-share";
 const publicMcpScope = "hithink-public-catalog";
 const mcpProgress = {
   mcpDiscover: "正在读取行情源的工具列表…",
@@ -92,19 +94,27 @@ function notice(text, error = false) {
   $("feedback").className = error ? "error" : "";
   $("feedback").textContent = text;
 }
-function marketSourceLabel(kind, address) {
+function marketSourceLabel(kind, address, profile) {
   const name = sources[kind] ?? kind;
-  return kind === "mcp" && address ? name + " · " + address : name;
+  const connection = profile || (kind === "mcp" ? address : "");
+  return connection ? name + " · " + connection : name;
 }
 function isMcpSource(kind) {
-  return kind === "hithink_mcp" || kind === "mcp";
+  return ["hithink_mcp", "tdx_mcp", "mcp"].includes(kind);
+}
+function legacyCustom(kind) {
+  const saved = view?.config;
+  return kind === "mcp" && saved?.kind === kind && !saved.mcp_profile && saved.address;
 }
 function formConfig() {
   const kind = $("kind").value;
+  const profile = isMcpSource(kind) ? $("marketProfile").value : "";
+  const legacy = !profile && legacyCustom(kind);
   return {
     kind,
-    ...(kind === "mcp" ? { mcp_auth: $("mcpAuth").value } : {}),
-    address: $("address").value.trim(),
+    ...(profile ? { mcp_profile: profile } : {}),
+    ...(legacy ? { mcp_auth: view.config.mcp_auth ?? "x_api_key" } : {}),
+    address: legacy || (kind === "http" || kind === "cli" ? $("address").value.trim() : ""),
     symbols: $("symbols").value.split(/[\s,，、]+/).filter(Boolean),
     adjust: $("adjust").value,
     time: $("time").value + ":00",
@@ -114,8 +124,8 @@ function mcpScope(cfg) {
   if (!cfg || !isMcpSource(cfg.kind)) return "";
   const symbols = [...new Set(cfg.symbols.map((s) => s.toUpperCase()))].sort();
   return JSON.stringify([
-    cfg.kind, cfg.kind === "mcp" ? cfg.address : officialMcpAddress,
-    cfg.kind === "mcp" ? (cfg.mcp_auth ?? "x_api_key") : "x_api_key",
+    cfg.kind, cfg.mcp_profile || "", marketProfiles.revision(cfg.mcp_profile), cfg.kind === "mcp" && !cfg.mcp_profile ? cfg.address : "",
+    cfg.kind === "mcp" && !cfg.mcp_profile ? (cfg.mcp_auth ?? "x_api_key") : "",
     symbols, cfg.adjust, cfg.time,
   ]);
 }
@@ -127,7 +137,7 @@ function selectedMcpScope() {
   if (!view || !isMcpSource(kind)) return "";
   const saved = savedMcpScope();
   if (saved && !$("key").value && saved === mcpScope(formConfig())) return saved;
-  return kind === "hithink_mcp" ? publicMcpScope : "";
+  return kind === "hithink_mcp" && !$("marketProfile").value ? publicMcpScope : "";
 }
 function mcpStatus(message, error = false) {
   $("mcpStatus").textContent = message;
@@ -151,7 +161,7 @@ function updateMcpPanel() {
   if (!show) return;
   const caps = marketCatalog?.capabilities;
   $("mcpScope").textContent = ready
-    ? "已保存 · " + marketSourceLabel(view.config.kind, view.config.address) +
+    ? "已保存 · " + marketSourceLabel(view.config.kind, view.config.address, view.config.mcp_profile) +
       " · " + view.config.symbols.length + " 只股票 · " + adjustments[view.config.adjust]
     : publicCatalog
       ? "同花顺公开目录 · 无需密钥即可查看工具和参数。保存设置后，行情查询使用账户的相应权限。"
@@ -182,6 +192,9 @@ function request(action, extra = {}) {
       extra = { body: { publicPreset: true } };
     } else {
       extra = { ...extra, config: view.config };
+      if (view.config.mcp_profile) {
+        extra.body = {...extra.body, revision:marketProfiles.revision(view.config.mcp_profile)};
+      }
     }
     requestedMcpScope = scope;
     notice("");
@@ -200,44 +213,42 @@ function request(action, extra = {}) {
 }
 function fields() {
   const k = $("kind").value;
-  const officialMcp = k === "hithink_mcp";
-  $("addrRow").hidden = k === "hithink";
-  $("keyRow").hidden = k === "cli";
+  const adapter = k === "http" || k === "cli";
+  $("addrRow").hidden = !adapter;
+  $("address").disabled = !adapter;
+  $("keyRow").hidden = k !== "http" && k !== "hithink";
+  $("key").disabled = $("keyRow").hidden;
+  $("keyLabel").textContent = "API Key";
+  $("keyHint").textContent = "留空沿用已保存的凭据。";
+  $("addrLabel").textContent = k === "cli" ? "适配器可执行文件的绝对路径" : "兼容行情协议的 HTTP 地址";
+  $("mcpAddressHint").hidden = k !== "http";
+  $("marketProfileRow").hidden = !isMcpSource(k);
+  $("marketProfile").required = k === "mcp" && !legacyCustom(k);
   $("test").textContent = isMcpSource(k) ? "测试盘后筛选数据" : "测试已保存的行情源";
-  $("address").readOnly = officialMcp;
-  $("address").type = k === "mcp" ? "url" : "text";
-  $("address").required = k === "mcp";
-  if (officialMcp) $("address").value = officialMcpAddress;
-  $("addrLabel").textContent =
-    isMcpSource(k) ? "MCP 服务地址" :
-      k === "cli" ? "适配器可执行文件的绝对路径" : "兼容行情协议的 HTTP 地址";
-  $("mcpAddressHint").hidden = k !== "mcp";
-  $("mcpAuthRow").hidden = k !== "mcp";
-  $("keyLabel").textContent = k === "mcp" && $("mcpAuth").value === "bearer"
-    ? "Bearer Token" : "API Key";
-  $("keyHint").textContent = officialMcp || k === "hithink"
-    ? "同花顺 API 与官方 MCP 共用同一把 API Key，留空沿用已保存的密钥。"
-    : k === "mcp"
-      ? "留空沿用此地址和发送方式的已保存凭据。公开服务可不填。"
-      : "密钥按服务地址保存在 macOS 钥匙串中。";
   updateMcpPanel();
+}
+function fillMarketProfile(cfg) {
+  marketProfiles.fill($("marketProfile"), cfg?.mcp_profile || "", $("kind").value);
+  if (legacyCustom($("kind").value)) $("marketProfile").options[0].text = "使用已保存的 MCP 连接";
 }
 $("kind").onchange = () => {
   const kind = $("kind").value;
-  $("address").value = addressDrafts.get(kind) ??
-    (kind === view?.config.kind ? view.config.address : "");
+  const saved = kind === view?.config.kind ? view.config : null;
+  $("address").value = addressDrafts.get(kind) ?? saved?.address ?? "";
   $("key").value = "";
   settingsEdited = true;
+  fillMarketProfile(saved);
   fields();
 };
-$("mcpAuth").onchange = () => {
+$("marketProfileEdit").onclick = () => marketProfiles.open($("kind").value, $("marketProfile"));
+$("marketProfile").onchange = () => {
   settingsEdited = true;
-  $("key").value = "";
+  if (pending !== "mcpStudy") requestedMcpScope = null;
   fields();
 };
 $("form").addEventListener("input", (e) => {
   settingsEdited = true;
-  if (mcpProgress[pending] && pending !== "mcpStudy" && ["kind", "address", "mcpAuth"].includes(e.target.id))
+  if (mcpProgress[pending] && pending !== "mcpStudy" && ["kind", "address", "marketProfile"].includes(e.target.id))
     requestedMcpScope = null;
   if (e.target === $("address")) {
     addressDrafts.set($("kind").value, $("address").value);
@@ -249,7 +260,7 @@ $("form").onsubmit = (e) => {
   e.preventDefault();
   if (pending) return;
   runAfterSave = e.submitter?.id === "saveRun";
-  request("save", { config: formConfig(), key: $("key").value });
+  request("save", { config: formConfig(), key: $("key").disabled ? "" : $("key").value });
 };
 function selectMcpTool(resetArguments) {
   const tool = marketCatalog?.tools.find((item) => item.name === $("mcpTool").value);
@@ -420,7 +431,7 @@ function archive() {
     node(
       b,
       "small",
-      marketSourceLabel(r.source, r.address) +
+      marketSourceLabel(r.source, r.address, r.mcp_profile) +
         " · " +
         adjustments[r.adjust] +
         " · " +
@@ -459,7 +470,7 @@ function render() {
     ? r
       ? labelDataset(r.ctx.dataset)
       : labelDataset(labState?.active.dataset)
-    : marketSourceLabel(r?.source ?? cfg.kind, r ? r.address : cfg.address);
+    : marketSourceLabel(r?.source ?? cfg.kind, r ? r.address : cfg.address, r ? r.mcp_profile : cfg.mcp_profile);
   if (!localDesk) showOnlineSource();
   $("context").textContent = [
     title,
@@ -618,7 +629,7 @@ function detail() {
   $("price").textContent = fmt(m?.close);
   $("chartDate").textContent = r?.day ?? "";
   $("chartSource").hidden = !r || (localDesk && !isMcpSource(r.source));
-  $("chartSource").textContent = r ? marketSourceLabel(r.source, r.address) : "";
+  $("chartSource").textContent = r ? marketSourceLabel(r.source, r.address, r.mcp_profile) : "";
   $("verdict").textContent = statuses[o];
   $("verdict").className = "tag " + (o === "yes" ? "hit" : "");
   const dest = $("conditions");
@@ -851,7 +862,7 @@ function clock() {
 clock();
 setInterval(clock, 30000);
 window.receive = (msg) => {
-  if (msg.action === "lab" || msg.action === "aiPick") {
+  if (["lab", "aiPick", "mcpProfiles"].includes(msg.action)) {
     resolveNativeRequest(msg);
     return;
   }
@@ -883,6 +894,7 @@ window.receive = (msg) => {
     const previousScope = savedMcpScope();
     const showingSavedMcp = previousScope && selectedMcpScope() === previousScope;
     view = msg.view;
+    if (view.mcpProfiles) marketProfiles.setList(view.mcpProfiles);
     enabled = msg.enabled;
 
     if (activeId == null || activeId === previous) {
@@ -901,10 +913,12 @@ window.receive = (msg) => {
     const configChanged = JSON.stringify(previousConfig) !== JSON.stringify(view.config);
     if (!initialized || saved || (configChanged && (!settingsEdited || showingSavedMcp))) {
       const cfg = view.config;
+      if (cfg.kind === "hithink" && !$("kind").querySelector('[value="hithink"]'))
+        $("kind").add(new Option(sources.hithink, "hithink"));
       $("kind").value = cfg.kind;
       $("address").value = cfg.address;
       addressDrafts.set(cfg.kind, cfg.address);
-      $("mcpAuth").value = cfg.mcp_auth ?? "x_api_key";
+      fillMarketProfile(cfg);
       $("symbols").value = cfg.symbols.join(", ");
       $("adjust").value = cfg.adjust;
       $("time").value = cfg.time.slice(0, 5);

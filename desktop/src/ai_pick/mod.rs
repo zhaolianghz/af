@@ -3,8 +3,7 @@ mod plan;
 
 use crate::{
     model::{Config, Kind, McpAuth},
-    source::{self, Source},
-    store::Store,
+    source::Source,
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::Utc;
@@ -39,8 +38,13 @@ pub struct Universe {
 enum Market {
     #[default]
     Auto,
-    Official,
-    Custom,
+    Eastmoney,
+    Tencent,
+    #[serde(alias = "official")]
+    HithinkMcp,
+    TdxMcp,
+    #[serde(alias = "custom")]
+    Mcp,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -57,6 +61,7 @@ struct Settings {
     base: String,
     model: String,
     market: Market,
+    market_profile: String,
     market_url: String,
     market_auth: McpAuth,
 }
@@ -72,6 +77,7 @@ impl Default for Settings {
             base: "http://localhost:11434/v1".into(),
             model: String::new(),
             market: Market::Auto,
+            market_profile: String::new(),
             market_url: String::new(),
             market_auth: McpAuth::XApiKey,
         }
@@ -91,7 +97,17 @@ impl Settings {
             self.base = url.as_str().trim_end_matches('/').to_string();
         }
         self.market_url = self.market_url.trim().to_owned();
-        if matches!(self.market, Market::Custom) || !self.market_url.is_empty() {
+        self.market_profile = self.market_profile.trim().to_owned();
+        if !matches!(
+            self.market,
+            Market::Mcp | Market::HithinkMcp | Market::TdxMcp
+        ) {
+            self.market_profile.clear();
+        }
+        if !matches!(self.market, Market::Mcp) || !self.market_profile.is_empty() {
+            self.market_url.clear();
+            self.market_auth = McpAuth::default();
+        } else if !self.market_url.is_empty() {
             self.market_url = self.custom_config().http_address()?.into();
         }
         Ok(())
@@ -107,38 +123,63 @@ impl Settings {
         }
     }
 
-    fn market_source(&self, dir: &Path) -> Result<Config> {
-        if matches!(self.market, Market::Custom) {
-            let config = self.custom_config();
-            config.http_address()?;
-            return Ok(config);
+    fn market_source(&self) -> Result<Config> {
+        let kind = match self.market {
+            Market::Auto | Market::Eastmoney => Kind::Eastmoney,
+            Market::Tencent => Kind::Tencent,
+            Market::HithinkMcp => Kind::HithinkMcp,
+            Market::TdxMcp => Kind::TdxMcp,
+            Market::Mcp => Kind::Mcp,
+        };
+        if kind == Kind::Mcp && self.market_profile.is_empty() {
+            let cfg = self.custom_config();
+            ensure!(!cfg.address.is_empty(), "请先导入并选择行情 MCP 配置");
+            cfg.http_address()?;
+            return Ok(cfg);
         }
-        if matches!(self.market, Market::Auto)
-            && let Some(mut saved) = Store::open(dir)?.config()?
-            && saved.kind == Kind::Mcp
-        {
-            saved.http_address()?;
-            saved.symbols.clear();
-            return Ok(saved);
-        }
-        Ok(official())
+        Ok(Config {
+            kind,
+            symbols: Vec::new(),
+            mcp_profile: self.market_profile.clone(),
+            ..Config::default()
+        })
     }
-}
 
-fn official() -> Config {
-    Config {
-        kind: Kind::HithinkMcp,
-        symbols: vec![],
-        ..Config::default()
+    fn label(&self, config: &Config) -> String {
+        if matches!(self.market, Market::Auto) {
+            "自动 · 东方财富优先，腾讯财经备用".into()
+        } else {
+            source_name(config)
+        }
     }
 }
 
 fn source_name(config: &Config) -> String {
-    if config.kind == Kind::Mcp {
-        format!("自定义行情 MCP · {}", config.address)
+    let label = match config.kind {
+        Kind::Eastmoney => "东方财富",
+        Kind::Tencent => "腾讯财经",
+        Kind::HithinkMcp => "同花顺 MCP",
+        Kind::TdxMcp => "通达信 MCP",
+        _ => "自定义行情 MCP",
+    };
+    if !config.mcp_profile.is_empty() {
+        format!("{label} · {}", config.mcp_profile)
+    } else if config.kind == Kind::Mcp {
+        format!("{label} · {}", config.address)
     } else {
-        "同花顺 A 股行情 MCP".into()
+        label.into()
     }
+}
+
+fn local_market(market: &Config, binding: Option<&Value>) -> Result<bool> {
+    if let Some(cfg) = binding {
+        return Ok(cfg["transport"] == "http"
+            && cfg["url"]
+                .as_str()
+                .and_then(|s| url::Url::parse(s).ok())
+                .is_some_and(|u| loopback(&u)));
+    }
+    Ok(market.kind == Kind::Mcp && loopback(&market.http_address()?))
 }
 
 fn loopback(url: &url::Url) -> bool {
@@ -314,7 +355,14 @@ fn edit_running(dir: &Path, id: i64, edit: impl FnOnce(&mut Run)) -> Result<()> 
     Ok(tx.commit()?)
 }
 
-fn execute(dir: &Path, id: i64, prefs: Settings, market: Config, prompt: &str) -> Result<()> {
+fn execute(
+    dir: &Path,
+    id: i64,
+    prefs: Settings,
+    market: Config,
+    binding: Option<Value>,
+    prompt: &str,
+) -> Result<()> {
     let db = open(dir)?;
     let check = || {
         ensure!(
@@ -337,16 +385,48 @@ fn execute(dir: &Path, id: i64, prefs: Settings, market: Config, prompt: &str) -
         r.status = Status::Loading;
         r.message = "已理解条件，正在读取全 A 股行情。".into();
     })?;
-    let src = Source::new(&market)?;
-    let universe = src.ai_universe(plan.needs_valuations(), &|loaded, total| {
-        edit_running(dir, id, |r| {
-            r.loaded = loaded;
-            r.total = total;
-            if loaded == total && total > 0 {
-                r.message = "正在核对行情字段与股票资料。".into();
-            }
-        })
-    })?;
+    let fetch = |config: &Config, binding: Option<Value>| -> Result<Universe> {
+        let src = match binding {
+            Some(profile) => Source::from_profile(config, dir, profile)?,
+            None => Source::new_at(config, dir)?,
+        };
+        let progress = |loaded, total| {
+            edit_running(dir, id, |r| {
+                r.loaded = loaded;
+                r.total = total;
+                if total > 0 && loaded == total {
+                    r.message = "正在核对行情字段与股票资料。".into();
+                }
+            })
+        };
+        if config.kind == Kind::TdxMcp {
+            src.tdx_universe_named(plan.needs_valuations(), plan.needs_names(), &progress)
+        } else {
+            src.ai_universe(plan.needs_valuations(), &progress)
+        }
+    };
+    let mut fallback = false;
+    let universe = match fetch(&market, binding) {
+        Err(primary) if matches!(prefs.market, Market::Auto) => {
+            check()?;
+            let secondary = Config {
+                kind: Kind::Tencent,
+                symbols: vec![],
+                ..Config::default()
+            };
+            edit_running(dir, id, |r| {
+                r.source = source_name(&secondary);
+                r.loaded = 0;
+                r.total = 0;
+                r.message = "东方财富暂不可用，正在从腾讯财经重新查询全市场。".into();
+            })?;
+            fallback = true;
+            fetch(&secondary, None).with_context(|| {
+                format!("两个内置行情源均未完成查询。东方财富：{primary:#}。腾讯财经")
+            })?
+        }
+        result => result?,
+    };
     ensure!(
         universe.rows.len() <= universe.total,
         "行情覆盖数与全市场目录不符"
@@ -359,6 +439,9 @@ fn execute(dir: &Path, id: i64, prefs: Settings, market: Config, prompt: &str) -
             .iter()
             .filter(|row| row.quote_ms.is_some())
             .count();
+    if fallback {
+        result["fallback_from"] = json!("东方财富");
+    }
     result["missing_quotes"] = json!(missing_quotes);
     result["missing"] =
         json!(result["missing"].as_u64().context("缺少筛选覆盖统计")? + unidentified as u64);
@@ -384,11 +467,11 @@ fn execute(dir: &Path, id: i64, prefs: Settings, market: Config, prompt: &str) -
 fn state(dir: &Path, db: &mut Connection, offline: bool) -> Result<Value> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let prefs = settings(&tx)?;
-    let source = source_name(&prefs.market_source(dir)?);
+    let source = prefs.label(&prefs.market_source()?);
     let run = current(dir, &tx)?;
     tx.commit()?;
     Ok(
-        json!({"settings":prefs,"source":source,"offline":offline,"localAvailable":local_model::available(),"localModel":local_model::NAME,"run":run}),
+        json!({"settings":prefs,"source":source,"offline":offline,"localAvailable":local_model::available(),"localModel":local_model::NAME,"mcpProfiles":crate::market_mcp::list(dir)?,"run":run}),
     )
 }
 
@@ -416,9 +499,15 @@ fn start(dir: &Path, db: &mut Connection, body: &Value, offline: bool) -> Result
             "请在连接设置填写模型服务中实际可用的模型名称"
         ),
     }
-    let market = prefs.market_source(dir)?;
+    let market = prefs.market_source()?;
+    // Use the same resolved transport for the entire run, including the offline boundary.
+    let binding = if market.mcp_profile.is_empty() {
+        None
+    } else {
+        Some(crate::market_mcp::resolve(dir, &market.mcp_profile)?)
+    };
     if offline {
-        let local_market = market.kind == Kind::Mcp && loopback(&market.http_address()?);
+        let local_market = local_market(&market, binding.as_ref())?;
         ensure!(
             local_market
                 && (prefs.provider == Provider::Local || loopback(&checked_endpoint(&prefs.base)?)),
@@ -453,7 +542,7 @@ fn start(dir: &Path, db: &mut Connection, body: &Value, offline: bool) -> Result
         .name("ai-stock-screen".into())
         .spawn(move || {
             let _lock = lock;
-            if let Err(err) = execute(&worker_dir, id, prefs, market, &prompt) {
+            if let Err(err) = execute(&worker_dir, id, prefs, market, binding, &prompt) {
                 let _ = edit_running(&worker_dir, id, |r| {
                     r.error_kind = Some(
                         if plan::is_clarification(&err) {
@@ -489,12 +578,10 @@ pub(super) fn call(dir: &Path, body: &Value, offline: bool) -> Result<Value> {
             let mut prefs: Settings = serde_json::from_value(body.clone())?;
             prefs.validate()?;
             let model_secret = text(body, "modelKey");
-            let official_secret = text(body, "marketKey");
-            let custom_secret = text(body, "customMarketKey");
-            ensure!(
-                custom_secret.is_empty() || matches!(prefs.market, Market::Custom),
-                "请先选择自定义行情 MCP"
-            );
+            if !prefs.market_profile.is_empty() {
+                crate::market_mcp::require_profile(dir, &prefs.market_profile)?;
+            }
+            prefs.market_source()?;
             if !model_secret.is_empty() {
                 ensure!(
                     prefs.provider == Provider::Compatible,
@@ -506,10 +593,6 @@ pub(super) fn call(dir: &Path, body: &Value, offline: bool) -> Result<Value> {
                     model_secret.as_bytes(),
                 )
                 .context("无法将模型密钥保存到钥匙串")?;
-            }
-            source::store_key(&official(), official_secret)?;
-            if !custom_secret.is_empty() {
-                source::store_key(&prefs.custom_config(), custom_secret)?;
             }
             db.execute(
                 "INSERT OR REPLACE INTO preferences(id,data) VALUES (1,?1)",

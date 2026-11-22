@@ -76,3 +76,16 @@
   #desk .heading, #aiPick .heading, #desk .heading .actions { flex-wrap: wrap; }
   .pick-totals div + div { padding-left: 8px; }
 }
+
+#marketProfileDialog { width: min(560px, 92vw); max-height: 85vh; overflow: auto; padding: 22px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--ink); }
+#marketProfileDialog::backdrop { background: #13251b50; }
+#marketProfileDialog label:not(.profile-file), #marketProfileDialog summary { display: block; margin: 13px 0 6px; font-size: 13px; }
+#marketProfileDialog summary { cursor: pointer; font-weight: 600; }
+#marketProfileDialog select, #marketProfileDialog textarea { width: 100%; }
+#marketProfileDialog small { display:block; color:var(--muted); margin:6px 0; }
+#marketProfileDialog .actions { margin-top:10px; flex-wrap:wrap; }
+#profileJson, #profileAnswer { font:12px/1.6 var(--mono); }
+#profileAnswer { white-space:pre-wrap; overflow-wrap:anywhere; max-height:18em; overflow:auto; }
+#profileToolList { max-height:9em; overflow:auto; font:12px/1.6 var(--mono); }
+.profile-file { font-size:12px; cursor:pointer; color:var(--green); }
+.profile-file input { display:block; width:165px; margin:4px 0; }

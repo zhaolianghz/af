@@ -206,8 +206,8 @@ function projectFields() {
     ["日线记录", fmt(cov.records, 0)],
     ["日历口径", ds.calendar === "mcp" ? "行情服务交易日历" : ds.calendar === "explicit" ? "指定日历" : "样本日期并集"],
     ["价格口径", adjustments[ds.adjust]],
-    ...(ds.endpoint
-      ? [["MCP 服务", ds.endpoint], ["日线工具", ds.history_tool]]
+    ...(ds.mcp_profile || ds.endpoint
+      ? [["MCP 服务", ds.mcp_profile || ds.endpoint], ["日线工具", ds.history_tool]]
       : [["原始文件", ds.filename || "内置样本"]]),
     ["证券范围", ds.symbols.length + " 只"],
     ["数据版本", String(ds.digest ?? ds.id)],
@@ -1183,6 +1183,7 @@ async function showJobs() {
     { value: "sample", label: "合成示例" },
     { value: "import", label: "本地导入" },
     { value: "hithink_mcp", label: "同花顺 MCP" },
+    { value: "tdx_mcp", label: "通达信 MCP" },
     { value: "mcp", label: "自定义 MCP" },
   ]);
   source.value = archiveQuery.source || "";

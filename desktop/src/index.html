@@ -168,25 +168,22 @@
             <h2>行情源</h2>
             <label for="kind">接入方式</label
             ><select id="kind">
-              <option value="hithink_mcp">同花顺 MCP · A 股行情</option>
-              <option value="hithink">同花顺 · 官方 API</option>
-              <option value="mcp">自定义行情 MCP</option>
+              <optgroup label="内置行情"><option value="eastmoney">东方财富</option><option value="tencent" selected>腾讯财经</option></optgroup>
+              <optgroup label="MCP 连接"><option value="hithink_mcp">同花顺 MCP</option><option value="tdx_mcp">通达信 MCP</option>
+              <option value="mcp">其他行情 MCP</option></optgroup>
               <option value="http">自定义 HTTP</option>
               <option value="cli">本机 CLI 适配器</option>
             </select>
-            <div id="addrRow">
+            <div id="addrRow" hidden>
               <label for="address" id="addrLabel">服务地址</label
               ><input id="address" spellcheck="false" />
               <small id="mcpAddressHint" hidden>支持 HTTPS 和本机回环 HTTP 地址。</small>
             </div>
-            <div id="mcpAuthRow" hidden>
-              <label for="mcpAuth">凭据发送方式</label>
-              <select id="mcpAuth">
-                <option value="x_api_key">X-api-key</option>
-                <option value="bearer">Authorization · Bearer Token</option>
-              </select>
+            <div id="marketProfileRow" hidden>
+              <label for="marketProfile">MCP 服务连接</label><select id="marketProfile"></select>
+              <button id="marketProfileEdit" type="button">管理 MCP 配置</button>
             </div>
-            <div id="keyRow">
+            <div id="keyRow" hidden>
               <label for="key" id="keyLabel">API Key</label
               ><input
                 id="key"
@@ -282,10 +279,12 @@
 
       <p id="feedback" role="status" aria-live="polite"></p>
     </main>
+    <!-- MARKET_PROFILES -->
     <script>
       // WORKBENCH_JS
       // RESEARCH_JS
       // STUDIO_JS
+      // MARKET_PROFILES_JS
       // AI_PICK_JS
     </script>
   </body>

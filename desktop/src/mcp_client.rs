@@ -1,8 +1,13 @@
-//! Streamable HTTP tools client for MCP 2026-07-28 and the 2025 handshake revisions.
+//! Streamable HTTP and stdio tools client for MCP 2026-07-28 and the 2025 handshake revisions.
 //! A quote batch can discover and call tools on one negotiated connection.
 
 mod http;
 mod modern;
+mod protocol;
+mod redact;
+mod stdio;
+pub(crate) use http::{http_header, http_url};
+use protocol::Protocol;
 #[cfg(test)]
 mod tests;
 
@@ -37,7 +42,8 @@ impl Budget {
 
 pub(crate) struct Session<'a> {
     runtime: &'a Runtime,
-    http: http::Endpoint,
+    transport: Transport,
+    protocol: Protocol,
     poll: &'a dyn Fn() -> Result<()>,
     next_id: u64,
     server_info: Value,
@@ -52,12 +58,26 @@ pub(crate) fn with_session<T>(
 ) -> Result<T> {
     ensure!(!offline, "离线模式下无法连接 MCP 行情服务");
     poll()?;
-    let http = http::Endpoint::new(config)?;
     let runtime = Builder::new_current_thread().enable_all().build()?;
+    let (transport, protocol) = {
+        let _entered = runtime.enter();
+        match config["transport"].as_str() {
+            Some("http") => {
+                let (wire, protocol) = http::Endpoint::new(config)?;
+                (Transport::Http(wire), protocol)
+            }
+            Some("stdio") => {
+                let (wire, protocol) = stdio::Endpoint::new(config)?;
+                (Transport::Stdio(wire), protocol)
+            }
+            _ => bail!("MCP 支持 Streamable HTTP 与 stdio 传输"),
+        }
+    };
     let result = {
         let mut session = Session {
             runtime: &runtime,
-            http,
+            transport,
+            protocol,
             poll,
             next_id: 0,
             server_info: Value::Null,
@@ -89,7 +109,7 @@ impl Session<'_> {
                     .get_mut("io.modelcontextprotocol/serverInfo")
                     .map(Value::take)
                     .unwrap_or(Value::Null);
-                self.http.redact(&mut self.server_info);
+                self.protocol.redact(&mut self.server_info);
                 return Ok(());
             }
             ensure!(
@@ -100,7 +120,7 @@ impl Session<'_> {
             );
         }
         // No modern metadata or routing headers belong on a legacy handshake.
-        self.http.version = None;
+        self.protocol.version = None;
         let mut init = self.request(
             "initialize",
             json!({
@@ -113,7 +133,7 @@ impl Session<'_> {
         let version = init["protocolVersion"]
             .as_str()
             .context("MCP 缺少协议版本")?;
-        self.http.version = Some(
+        self.protocol.version = Some(
             LEGACY
                 .iter()
                 .copied()
@@ -128,7 +148,7 @@ impl Session<'_> {
         );
         self.has_tools = init["capabilities"]["tools"].is_object();
         self.server_info = init["serverInfo"].take();
-        self.http.redact(&mut self.server_info);
+        self.protocol.redact(&mut self.server_info);
         self.exchange(
             json!({"jsonrpc":"2.0", "method":"notifications/initialized"}),
             &mut budget,
@@ -163,9 +183,14 @@ impl Session<'_> {
                         entry["inputSchema"].is_object(),
                         "MCP 工具缺少 inputSchema 对象"
                     );
-                    if self.http.is_modern() {
-                        let Ok(rules) = modern::parameters(&entry["inputSchema"]) else {
-                            continue;
+                    if self.protocol.is_modern() {
+                        let rules = if matches!(self.transport, Transport::Http(_)) {
+                            let Ok(rules) = modern::parameters(&entry["inputSchema"]) else {
+                                continue;
+                            };
+                            rules
+                        } else {
+                            Vec::new()
                         };
                         headers.insert(name.to_owned(), rules);
                     }
@@ -185,13 +210,13 @@ impl Session<'_> {
                 }
             }
         }
-        if self.http.is_modern() {
-            self.http.catalog = Some(headers);
+        if self.protocol.is_modern() {
+            self.protocol.catalog = Some(headers);
         }
         let mut tools = Value::Array(tools);
-        self.http.redact(&mut tools);
+        self.protocol.redact(&mut tools);
         let mut catalog =
-            json!({"server_info":self.server_info,"protocol_version":self.http.version});
+            json!({"server_info":self.server_info,"protocol_version":self.protocol.version});
         catalog["tools"] = tools;
         Ok(catalog)
     }
@@ -202,8 +227,17 @@ impl Session<'_> {
             !tool.is_empty() && arguments.is_object(),
             "MCP 工具需要名称和 JSON 对象参数"
         );
-        if self.http.is_modern() && self.http.catalog.is_none() {
+        if self.protocol.is_modern() && self.protocol.catalog.is_none() {
             self.discover()?;
+        }
+        if self.protocol.is_modern() {
+            ensure!(
+                self.protocol
+                    .catalog
+                    .as_ref()
+                    .is_some_and(|c| c.contains_key(tool)),
+                "MCP 工具不在当前可调用目录中"
+            );
         }
         let mut result = self.request(
             "tools/call",
@@ -214,14 +248,14 @@ impl Session<'_> {
             result["content"].is_array() && result.get("isError").is_none_or(Value::is_boolean),
             "MCP 工具响应缺少有效的 content 或 isError 字段"
         );
-        self.http.redact(&mut result);
+        self.protocol.redact(&mut result);
         Ok(result)
     }
 
     fn request(&mut self, method: &str, mut params: Value, budget: &mut Budget) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
-        if self.http.is_modern() {
+        if self.protocol.is_modern() {
             params["_meta"] = modern::metadata();
         }
         self.exchange(
@@ -237,7 +271,7 @@ impl Session<'_> {
             tokio::select! {
                 biased;
                 why = interrupted(self.poll, deadline) => Err(why),
-                response = self.http.exchange(&message, budget) => Ok(response),
+                response = self.transport.exchange(&message, budget, &self.protocol) => Ok(response),
             }
         });
         match wait {
@@ -245,12 +279,16 @@ impl Session<'_> {
             Err(why) => {
                 if let Some(id) = message.get("id")
                     && message["method"] != "initialize"
-                    && !self.http.is_modern()
+                    && (!self.protocol.is_modern() || matches!(self.transport, Transport::Stdio(_)))
                 {
                     let cancel = json!({"jsonrpc":"2.0", "method":"notifications/cancelled",
                         "params":{"requestId":id,"reason":"Client stopped waiting"}});
                     self.runtime.block_on(async {
-                        let _ = timeout(CLEANUP_TIMEOUT, self.http.control(&cancel)).await;
+                        let _ = timeout(
+                            CLEANUP_TIMEOUT,
+                            self.transport.control(&cancel, &self.protocol),
+                        )
+                        .await;
                     });
                 }
                 Err(why)
@@ -274,10 +312,45 @@ async fn interrupted(poll: &dyn Fn() -> Result<()>, deadline: Instant) -> anyhow
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
-        if self.http.has_session() {
-            self.runtime.block_on(async {
-                let _ = timeout(CLEANUP_TIMEOUT, self.http.close()).await;
-            });
+        self.runtime.block_on(async {
+            match &mut self.transport {
+                Transport::Http(endpoint) if endpoint.has_session() => {
+                    let _ = timeout(CLEANUP_TIMEOUT, endpoint.close(&self.protocol)).await;
+                }
+                Transport::Stdio(endpoint) => endpoint.close().await,
+                _ => {}
+            }
+        });
+    }
+}
+
+enum Transport {
+    Http(http::Endpoint),
+    Stdio(stdio::Endpoint),
+}
+
+impl Transport {
+    async fn exchange(
+        &mut self,
+        message: &Value,
+        budget: &mut Budget,
+        protocol: &Protocol,
+    ) -> Result<Value> {
+        match self {
+            Self::Http(wire) => wire.exchange(message, budget, protocol).await,
+            Self::Stdio(wire) => wire.exchange(message, budget, protocol).await,
         }
     }
+
+    async fn control(&mut self, message: &Value, protocol: &Protocol) -> Result<()> {
+        match self {
+            Self::Http(wire) => wire.control(message, protocol).await,
+            Self::Stdio(wire) => wire.send(message).await,
+        }
+    }
+}
+
+// Opaque path components can be credentials. Standard endpoint paths carry no secret.
+pub(crate) fn public_route(segment: &str) -> bool {
+    matches!(segment, "" | "api" | "v1" | "v2" | "mcp" | "a-share")
 }

@@ -93,26 +93,25 @@
         <legend>全 A 股行情</legend>
         <label for="pickMarket">行情来源</label>
         <select id="pickMarket">
-          <option value="auto">自动选择</option>
-          <option value="official">内置同花顺 MCP</option>
-          <option value="custom">自定义行情 MCP</option>
+          <optgroup label="内置行情">
+            <option value="auto">自动 · 东方财富优先，腾讯备用</option>
+            <option value="eastmoney">东方财富</option>
+            <option value="tencent">腾讯财经</option>
+          </optgroup>
+          <optgroup label="MCP 连接">
+            <option value="hithink_mcp">同花顺 MCP</option>
+            <option value="tdx_mcp">通达信 MCP</option>
+            <option value="mcp">其他行情 MCP</option>
+          </optgroup>
         </select>
-        <small id="pickAutoHint">优先使用已保存的兼容行情 MCP，其余情况使用内置同花顺。</small>
-        <div id="pickOfficialFields">
-          <label for="pickMarketKey">同花顺 API Key（可选）</label>
-          <input id="pickMarketKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="pickKeyHint">
-        </div>
-        <div id="pickCustomFields" hidden>
-          <label for="pickMarketUrl">自定义行情 MCP 地址</label>
-          <input id="pickMarketUrl" type="url" spellcheck="false" placeholder="https://">
-          <label for="pickMarketAuth">凭据发送方式</label>
-          <select id="pickMarketAuth"><option value="x_api_key">X-api-key</option>
-            <option value="bearer">Authorization · Bearer Token</option></select>
-          <label for="pickCustomMarketKey">自定义行情密钥（可选）</label>
-          <input id="pickCustomMarketKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="pickKeyHint">
+        <small id="pickAutoHint">东方财富不可用时，重新使用腾讯财经读取全市场。结果显示实际行情源。</small>
+        <div id="pickProfileFields" hidden>
+          <label for="pickProfile">MCP 服务连接</label><select id="pickProfile"></select>
+          <button id="pickProfileEdit" type="button">管理 MCP 配置</button>
+          <small id="pickTdxHint" hidden>问小达支持单只证券问答。可在连接设置中发现工具并提问。</small>
         </div>
       </fieldset>
-      <small id="pickKeyHint">密钥保存在本机钥匙串，留空可沿用已保存的密钥。</small>
+      <small id="pickKeyHint">自定义模型的凭据保存在本机钥匙串。</small>
       <p id="pickSettingsFeedback" class="inlineError" role="status"></p>
       <div class="pick-settings-actions"><button type="submit" id="pickSettingsSave" class="primary">保存设置</button></div>
     </form>

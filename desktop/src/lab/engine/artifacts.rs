@@ -249,6 +249,7 @@ fn source_label(v: &Value) -> &'static str {
         Some("sample") => "合成示例",
         Some("import") => "本地导入",
         Some("hithink_mcp") => "同花顺 MCP",
+        Some("tdx_mcp") => "通达信 MCP",
         Some("mcp") => "自定义 MCP",
         _ => "本地数据",
     }

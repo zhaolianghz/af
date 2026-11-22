@@ -15,6 +15,9 @@ pub fn shanghai() -> FixedOffset {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    Eastmoney,
+    Tencent,
+    TdxMcp,
     Hithink,
     HithinkMcp,
     Mcp,
@@ -23,6 +26,12 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn is_public(&self) -> bool {
+        matches!(self, Self::Eastmoney | Self::Tencent)
+    }
+    pub fn is_mcp(&self) -> bool {
+        matches!(self, Self::HithinkMcp | Self::TdxMcp | Self::Mcp)
+    }
     pub fn is_hithink(&self) -> bool {
         matches!(self, Self::Hithink | Self::HithinkMcp)
     }
@@ -46,6 +55,8 @@ impl McpAuth {
 pub struct Config {
     pub kind: Kind,
     pub address: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mcp_profile: String,
     #[serde(default, skip_serializing_if = "McpAuth::is_default")]
     pub mcp_auth: McpAuth,
     pub symbols: Vec<String>,
@@ -56,7 +67,9 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            kind: Kind::HithinkMcp,
+            // Scheduled studies use Tencent daily bars. The AI picker selects its own snapshot source.
+            kind: Kind::Tencent,
+            mcp_profile: String::new(),
             address: String::new(),
             mcp_auth: McpAuth::default(),
             symbols: vec!["000001.SZ".into(), "600519.SH".into()],
@@ -68,7 +81,11 @@ impl Default for Config {
 
 impl Config {
     pub fn mcp_url(&self) -> Option<&str> {
+        if !self.mcp_profile.is_empty() {
+            return None;
+        }
         match self.kind {
+            Kind::TdxMcp => Some("https://mcp.tdx.com.cn:3001/mcp"),
             Kind::HithinkMcp => Some("https://fuyao.aicubes.cn/mcp/a-share"),
             Kind::Mcp => Some(&self.address),
             _ => None,
@@ -115,20 +132,27 @@ impl Config {
         self.symbols.dedup();
         ensure!(!self.symbols.is_empty(), "请填写股票池");
         self.address = self.address.trim().to_owned();
-        if self.kind != Kind::Mcp {
+        self.mcp_profile = self.mcp_profile.trim().to_owned();
+        if !self.kind.is_mcp() {
+            self.mcp_profile.clear();
+        }
+        if self.kind != Kind::Mcp || !self.mcp_profile.is_empty() {
             self.mcp_auth = McpAuth::XApiKey;
         }
         match self.kind {
             Kind::Http => {
                 self.http_address()?;
             }
+            Kind::Mcp if !self.mcp_profile.is_empty() => self.address.clear(),
             Kind::Mcp => self.address = self.http_address()?.into(),
             Kind::Cli => ensure!(
                 std::path::Path::new(&self.address).is_absolute()
                     && std::path::Path::new(&self.address).is_file(),
                 "请输入行情适配器可执行文件的绝对路径"
             ),
-            Kind::Hithink | Kind::HithinkMcp => self.address.clear(),
+            Kind::Eastmoney | Kind::Tencent | Kind::Hithink | Kind::HithinkMcp | Kind::TdxMcp => {
+                self.address.clear()
+            }
         }
         ensure!(
             matches!(self.adjust.as_str(), "none" | "forward" | "backward"),
@@ -141,6 +165,15 @@ impl Config {
         Ok(())
     }
     pub fn source_id(&self) -> String {
+        if !self.mcp_profile.is_empty() {
+            return serde_json::to_string(&(
+                &self.kind,
+                "mcp-profile",
+                &self.mcp_profile,
+                &self.adjust,
+            ))
+            .unwrap();
+        }
         if self.kind == Kind::Mcp && self.mcp_auth == McpAuth::Bearer {
             return serde_json::to_string(&(
                 &self.kind,

@@ -5,12 +5,12 @@ const path = require("node:path");
 const { expect } = require(require.resolve("@playwright/test", { paths: [path.resolve(__dirname, "../../frontend")] }));
 const { run } = require("./desktop_ui.cjs");
 
-const model = "Qwen3-4B-Instruct-2507（测试安装）", source = "同花顺 A 股行情 MCP";
+const model = "Qwen3-4B-Instruct-2507（测试安装）", source = "东方财富";
 const base = "http://localhost:11434/v1";
 const prompt = "找出股价低于 20 元的 A 股，按涨幅从高到低排序。";
 const state = {
-  settings: { provider: "local", base, model: "", market: "auto", marketUrl: "", marketAuth: "x_api_key" },
-  source, offline: false, localAvailable: true, localModel: model, run: null,
+  settings: { provider: "local", base, model: "", market: "auto", marketProfile: "" },
+  mcpProfiles: [], source, offline: false, localAvailable: true, localModel: model, run: null,
 };
 const ids = new Set();
 let pendingPoll, failSave = false;
@@ -46,9 +46,10 @@ async function aiPick(request) {
       break;
     case "save": {
       if (failSave) throw Error("此服务地址只支持 HTTPS 或本机 HTTP");
-      const { op, modelKey, customMarketKey, marketKey, ...prefs } = body;
+      const { op, modelKey, ...prefs } = body;
+      assert.ok(!("customMarketKey" in prefs || "marketKey" in prefs));
       state.settings = { ...state.settings, ...prefs };
-      state.source = prefs.market === "custom" ? "自定义行情 MCP · " + prefs.marketUrl : source;
+      state.source = prefs.marketProfile ? "行情 MCP · " + prefs.marketProfile : source;
       return structuredClone(state);
     }
     default: throw Error("Unexpected picker operation " + body.op);
@@ -137,12 +138,20 @@ async function exercise(page) {
   await loc("pickBase").fill(base);
   await loc("pickModel").fill("模型测试");
   await loc("pickModelKey").fill("fixture-model-secret");
-  await loc("pickMarket").selectOption("custom");
-  await loc("pickMarketUrl").fill("http://127.0.0.1:9000/mcp");
-  await loc("pickMarketAuth").selectOption("bearer");
-  await loc("pickCustomMarketKey").fill("fixture-market-secret");
+  for (const market of ["eastmoney","tencent","auto"]) {
+    await loc("pickMarket").selectOption(market);
+    assert.equal(await loc("pickProfileFields").isHidden(), true);
+  }
+  await loc("pickMarket").selectOption("mcp");
+  await click("pickProfileEdit");
+  await enabled(loc("profileImport"), true);
+  await loc("profileJson").fill(JSON.stringify({mcpServers:{"工作台测试":{type:"stdio",command:"sample-quotes"}}}));
+  await click("profileImport");
+  await valueIs(loc("profileChoice"), "工作台测试");
+  await valueIs(loc("profileJson"), "");
+  await click("profileUse");
+  await valueIs(loc("pickProfile"), "工作台测试");
   await expect.poll(() => loc("pickModelKey").getAttribute("type")).toBe("password");
-  await expect.poll(() => loc("pickCustomMarketKey").getAttribute("type")).toBe("password");
   failSave = true;
   await click("pickSettingsSave");
   await contains(loc("pickSettingsFeedback"), "HTTPS");
@@ -151,18 +160,25 @@ async function exercise(page) {
   await loc("pickSettings").waitFor({ state: "hidden" });
   assert.deepEqual(requests.at(-1), {
     op: "save", provider: "compatible", base, model: "模型测试", modelKey: "fixture-model-secret",
-    market: "custom", marketUrl: "http://127.0.0.1:9000/mcp", marketAuth: "bearer", customMarketKey: "fixture-market-secret",
+    market: "mcp", marketProfile: "工作台测试",
   });
-  await contains(loc("pickConnection"), "127.0.0.1:9000/mcp");
+  await contains(loc("pickConnection"), "工作台测试");
   await click("pickSettingsOpen");
   await valueIs(loc("pickModelKey"), "");
-  await valueIs(loc("pickCustomMarketKey"), "");
-  await loc("pickMarket").selectOption("official");
-  await loc("pickMarketKey").fill("fixture-official-secret");
+  await loc("pickMarket").selectOption("tdx_mcp");
+  await click("pickProfileEdit");
+  await enabled(loc("profileProbe"), true);
+  await click("profileProbe");
+  await contains(loc("profileToolList"), "tdx_wenda_quotes");
+  await loc("profileQuestion").fill("查询 000001.SZ 的行情");
+  await click("profileAsk");
+  await contains(loc("profileAnswer"), "000001.SZ");
+  await click("profileUse");
   await click("pickSettingsSave");
   await loc("pickSettings").waitFor({ state: "hidden" });
-  assert.equal(requests.at(-1).marketKey, "fixture-official-secret");
-  assert.equal(requests.at(-1).customMarketKey, undefined);
+  assert.equal(requests.at(-1).market, "tdx_mcp");
+  assert.equal(requests.at(-1).marketProfile, "");
+  assert.equal(await loc("pickMarketFields").locator('input[type=password]').count(), 0);
 
   const changeRun = async (fields) => {
     Object.assign(state.run, fields);
@@ -227,7 +243,19 @@ async function exercise(page) {
   await contains(loc("pickMode"), "网页预览");
   await enabled(loc("pickStart"), false);
   return { fullMarketRequests: requests.filter((r) => r.op === "start").length, fixtureCandidates: count,
-    verified: ["criteria", "progress", "coverage", "provider times", "pagination", "key routing", "reload", "cancellation", "offline", "preview"] };
+    verified: ["criteria", "progress", "coverage", "provider times", "pagination", "named MCP import", "TDX quote question", "reload", "cancellation", "offline", "preview"] };
 }
 
-run(exercise, { aiPick }).catch((error) => { console.error(error); process.exitCode = 1; });
+async function mcpProfiles({body}) {
+  if (body.op === "import") {
+    assert.deepEqual(Object.keys(body.config.mcpServers), ["工作台测试"]);
+    state.mcpProfiles = [{name:"工作台测试", transport:"stdio", revision:"test-v1"}];
+  }
+  if (body.op === "list" || body.op === "import") return structuredClone(state.mcpProfiles);
+  assert.equal(body.kind, "tdx_mcp");
+  assert.equal(body.name, "");
+  if (body.op === "discover") return {tools:[{name:"tdx_wenda_quotes"}], capabilities:{question:true}};
+  assert.equal(body.op, "askTdx");
+  return {content:[{type:"text",text:body.question}]};
+}
+run(exercise, { aiPick, mcpProfiles }).catch((error) => { console.error(error); process.exitCode = 1; });

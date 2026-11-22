@@ -85,6 +85,9 @@ impl Store {
     pub fn save(&self, mut cfg: Config, key: &str) -> Result<()> {
         cfg.normalize()?;
         let _lock = self.lock()?;
+        if !cfg.mcp_profile.is_empty() {
+            crate::market_mcp::require_profile(&self.dir, &cfg.mcp_profile)?;
+        }
         source::store_key(&cfg, key.trim())?;
         self.db.execute(
             "INSERT OR REPLACE INTO settings VALUES(1,?1)",
@@ -119,7 +122,7 @@ impl Store {
             runs.push(report);
         }
         Ok(
-            json!({"configured":cfg.is_some(),"config":cfg.unwrap_or_default(),"status":status,"runs":runs}),
+            json!({"configured":cfg.is_some(),"config":cfg.unwrap_or_default(),"status":status,"runs":runs,"mcpProfiles":crate::market_mcp::list(&self.dir)?}),
         )
     }
     pub fn review(&self, id: i64) -> Result<Value> {
@@ -159,7 +162,8 @@ impl Store {
         let today = local.date_naive();
         // Recheck the calendar after the cutoff even if it was fetched before the open.
         let calendar_slot = format!("{today}/{}", local.time() >= cfg.time);
-        let source_id = cfg.source_id();
+        let source = Source::new_at(cfg, &self.dir)?;
+        let source_id = source.cache_id();
         let cached: Option<String> = self
             .db
             .query_row(
@@ -171,19 +175,31 @@ impl Store {
         let calendar = match cached {
             Some(s) => serde_json::from_str(&s)?,
             None => {
-                let days = Source::new(cfg)?.calendar(today)?;
+                let days = source.calendar(today)?;
                 window(&days, now, cfg.time)?;
-                self.db.execute(
-                    "INSERT OR REPLACE INTO calendar VALUES(?1,?2,?3)",
-                    params![source_id, calendar_slot, serde_json::to_string(&days)?],
-                )?;
+                // A public calendar is inferred from published index bars. A delayed close
+                // must be fetched again when the next scheduler tick runs.
+                let may_arrive = cfg.kind.is_public()
+                    && local.time() >= cfg.time
+                    && chrono::Datelike::weekday(&today).number_from_monday() <= 5
+                    && days.binary_search(&today).is_err();
+                if !may_arrive {
+                    self.db.execute(
+                        "INSERT OR REPLACE INTO calendar VALUES(?1,?2,?3)",
+                        params![source_id, calendar_slot, serde_json::to_string(&days)?],
+                    )?;
+                }
                 days
             }
         };
         let days = window(&calendar, now, cfg.time)?;
         let first = days[0];
         let day = days[LOOKBACK];
-        let scope = cfg.scope();
+        let scope = if cfg.mcp_profile.is_empty() {
+            cfg.scope()
+        } else {
+            serde_json::to_string(&(STRATEGY, &source_id, &cfg.symbols))?
+        };
         if self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM runs WHERE scope=?1 AND day=?2)",
             params![scope, day.to_string()],
@@ -227,7 +243,7 @@ impl Store {
                 .any(|s| series.get(s).is_none_or(|rows| !rows.contains_key(d)))
         });
         let incoming = if let Some(start) = missing {
-            Source::new(cfg)?.bars(start, day)?
+            source.bars(start, day)?
         } else {
             Default::default()
         };
@@ -248,11 +264,14 @@ impl Store {
         let snapshot = json!({"metrics":metrics,"prices":prices,"days":days});
         let mut report = json!({"day":day,"at":now,"source":cfg.kind,"address":cfg.address,"adjust":cfg.adjust,"symbols":cfg.symbols,
             "suspended":incoming.suspended,"strategy":STRATEGY,"picks":picks});
+        if !cfg.mcp_profile.is_empty() {
+            report["mcp_profile"] = json!(cfg.mcp_profile);
+        }
         if let Some(endpoint) = cfg.mcp_url() {
             report["endpoint"] = json!(endpoint);
-            if let Some(tool) = incoming.mcp_history_tool {
-                report["history_tool"] = json!(tool);
-            }
+        }
+        if let Some(tool) = incoming.mcp_history_tool {
+            report["history_tool"] = json!(tool);
         }
         let tx = self.db.transaction()?;
         {

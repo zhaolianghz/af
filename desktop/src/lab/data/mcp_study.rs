@@ -19,8 +19,9 @@ pub(crate) fn capture_mcp_study(
     src: &Source<'_>,
     now: DateTime<Utc>,
 ) -> Result<Value> {
-    let endpoint = cfg.mcp_url().context("请选择 MCP 行情源")?;
-    let calendar = src.calendar(now.with_timezone(&shanghai()).date_naive())?;
+    ensure!(cfg.kind.is_mcp(), "请选择 MCP 行情源");
+    let (calendar, calendar_tool) =
+        src.mcp_calendar_with_tool(now.with_timezone(&shanghai()).date_naive())?;
     let days = recent_sessions(&calendar, now, cfg.time, 60)?;
     let first = days[0];
     let last = *days.last().context("缺少已到期交易日")?;
@@ -33,7 +34,7 @@ pub(crate) fn capture_mcp_study(
     };
     let mut digest = Sha256::new();
     digest.update(serde_json::to_vec(&(
-        cfg.source_id(),
+        src.cache_id(),
         &cfg.symbols,
         &days,
         tool,
@@ -78,19 +79,22 @@ pub(crate) fn capture_mcp_study(
         }
     }
     ensure!(!records.rows.is_empty(), "该区间没有可保存的 MCP 历史日线");
-    let provider = if cfg.kind == Kind::HithinkMcp {
-        "同花顺 MCP"
-    } else {
-        "自定义 MCP"
+    let provider = match cfg.kind {
+        Kind::HithinkMcp => "同花顺 MCP",
+        Kind::TdxMcp => "通达信 MCP",
+        _ => "自定义 MCP",
     };
     let name = format!("{provider} · {last}");
-    let meta = json!({
-        "name":format!("{provider} 日线"), "source":cfg.kind, "endpoint":endpoint,
-        "calendar":"mcp", "calendar_tool":"get_a_share_calendar_trading_days", "history_tool":tool,
+    let mut meta = json!({
+        "name":format!("{provider} 日线"), "source":cfg.kind, "endpoint":cfg.mcp_url(),
+        "calendar":"mcp", "calendar_tool":calendar_tool, "history_tool":tool,
         "adjust":cfg.adjust, "input_price_unit":"yuan", "input_volume_unit":"shares",
         "ohlc":records.rows.values().all(|r| r.open.is_some() && r.low.is_some()),
         "digest":format!("{:x}", digest.finalize()),
     });
+    if !cfg.mcp_profile.is_empty() {
+        meta["mcp_profile"] = json!(cfg.mcp_profile);
+    }
     let mut db = lab::open(dir)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let dataset = save_dataset(&tx, None, meta, &records)?;
