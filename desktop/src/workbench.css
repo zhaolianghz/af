@@ -757,25 +757,13 @@ tr.active td:first-child {
 }
 
 .macro-indices-track {
-  display: flex;
-  gap: 10px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: thin;
-}
-
-.macro-indices-track::-webkit-scrollbar {
-  height: 4px;
-}
-
-.macro-indices-track::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
-  border-radius: 4px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(154px, 1fr));
+  gap: 8px;
+  width: 100%;
 }
 
 .macro-index-card {
-  flex: 0 0 auto;
-  min-width: 154px;
   background: #f8fafc;
   border: 1px solid var(--line);
   border-radius: var(--radius-md);

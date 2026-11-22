@@ -1050,16 +1050,21 @@ async function loadMacroIndices() {
 function renderMacroIndices() {
   const track = $("macroIndicesTrack");
   if (!track) return;
-  const filtered = activeMacroCategory === "all"
-    ? cachedMacroIndices
-    : cachedMacroIndices.filter((item) => item.category === activeMacroCategory);
 
-  if (!filtered.length) {
-    track.innerHTML = `<div class="muted" style="padding:10px 14px; font-size:12px;">暂无该分类行情数据</div>`;
+  if (!cachedMacroIndices.length) {
+    track.innerHTML = `<div class="muted" style="padding:10px 14px; font-size:12px;">正在加载全球主流股指与加密资产行情…</div>`;
     return;
   }
 
-  track.innerHTML = filtered.map((item) => {
+  const categoryNames = {
+    CN_A: "🇨🇳 A股",
+    HK: "🇭🇰 港股",
+    US: "🇺🇸 美股",
+    APAC: "🌏 亚太",
+    CRYPTO: "🪙 虚拟货币",
+  };
+
+  track.innerHTML = cachedMacroIndices.map((item) => {
     const isUp = item.pct_chg > 0;
     const isDown = item.pct_chg < 0;
     const chgClass = isUp ? "up" : (isDown ? "down" : "flat");
@@ -1070,9 +1075,10 @@ function renderMacroIndices() {
     const formattedPrice = typeof item.price === "number"
       ? item.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : item.price;
+    const catLabel = categoryNames[item.category] || item.category;
 
     return `
-      <div class="macro-index-card" data-symbol="${item.symbol}" data-category="${item.category}" title="${item.name} (${item.symbol}) · ${item.session_desc} · 成交/振幅: ${item.volume_desc}">
+      <div class="macro-index-card" data-symbol="${item.symbol}" data-category="${item.category}" title="${item.name} (${item.symbol}) · ${catLabel} · ${item.session_desc} · 成交/振幅: ${item.volume_desc}">
         <div class="macro-card-top">
           <span class="macro-name">${item.name}</span>
           <span class="${statusTagClass}">${item.session_desc}</span>

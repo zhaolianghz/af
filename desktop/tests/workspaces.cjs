@@ -9,10 +9,7 @@ async function exercise(page) {
   assert.equal(await loc("workspaceNav").getByRole("button").count(), 6);
   await loc("liveDesk").waitFor({ state: "visible" });
   await loc("globalMacroStrip").waitFor({ state: "visible" });
-  console.log("INITIAL TRACK HTML:", await page.evaluate(() => document.getElementById("macroIndicesTrack")?.innerHTML));
-  await page.waitForTimeout(1000);
-  console.log("AFTER 1S TRACK HTML:", await page.evaluate(() => document.getElementById("macroIndicesTrack")?.innerHTML));
-  await expect.poll(() => loc("macroIndicesTrack").locator(".macro-index-card").count()).toBeGreaterThanOrEqual(10);
+  await expect.poll(async () => await loc("macroIndicesTrack").locator(".macro-index-card").count()).toBeGreaterThanOrEqual(10);
   assert.equal(await loc("macroIndicesTrack").locator('[data-symbol="BTCUSDT"]').isVisible(), true);
   assert.equal(await loc("macroIndicesTrack").locator('[data-symbol="N225"]').isVisible(), true);
   assert.equal(await loc("macroIndicesTrack").locator('[data-symbol="KOSPI"]').isVisible(), true);
