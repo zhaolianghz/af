@@ -6,9 +6,10 @@ const { isDeepStrictEqual } = require("node:util");
 const { expect } = require(require.resolve("@playwright/test", {
   paths: [__dirname, path.resolve(__dirname, "../../frontend")],
 }));
-const { run } = require("./desktop_ui.cjs");
+const { run, openPage } = require("./desktop_ui.cjs");
 
 async function exercise(page, lab) {
+  await openPage(page, "desk");
   const loc = (id) => page.locator("#" + id);
   const click = (id) => loc(id).click();
   const official = "https://fuyao.aicubes.cn/mcp/a-share";
@@ -91,7 +92,7 @@ async function exercise(page, lab) {
     const original = window.ipc.postMessage.bind(window.ipc);
     window.ipc.postMessage = (raw) => {
       const req = JSON.parse(raw);
-      if (req.action === "lab") return original(raw);
+      if (req.op) return original(raw);
       window.marketFixture(req).then(window.receive, (error) =>
         window.receive({ action: req.action, error: error.message }));
     };
@@ -100,7 +101,7 @@ async function exercise(page, lab) {
   const checkEnabled = (id, value) => expect.poll(() => loc(id).isEnabled()).toBe(value);
   const contains = (id, text) => expect.poll(() => loc(id).textContent()).toContain(text);
 
-  await click("settingsTab");
+  await openPage(page, "settings");
   await loc("kind").selectOption("hithink_mcp");
   assert.equal(await loc("address").inputValue(), official);
   assert.equal(await loc("address").isEditable(), false);
@@ -181,15 +182,15 @@ async function exercise(page, lab) {
   await contains("libraryCaption", "MCP 行情验收项目");
   assert.equal(await loc("projectChoice").locator("option:checked").textContent(), "MCP 行情验收项目");
 
-  await click("settingsTab");
+  await openPage(page, "settings");
   await click("saveRun");
   await loc("desk").waitFor({ state: "visible" });
   await contains("context", "同花顺 MCP");
   await contains("chartSource", "同花顺 MCP");
   assert.equal(await loc("chartDate").textContent(), "2026-11-20");
-  await click("archiveTab");
+  await openPage(page, "archive");
   await contains("archives", "同花顺 MCP");
-  await click("settingsTab");
+  await openPage(page, "settings");
   await loc("kind").selectOption("mcp");
   assert.equal(await loc("address").isEditable(), true);
   await loc("key").fill("unsaved draft");
@@ -266,11 +267,11 @@ async function exercise(page, lab) {
     await contains("feedback", "设置已保存");
     const displayed = state.config;
     state.config = savedMcp;
-    if (action === "tick") await click("deskTab");
+    if (action === "tick") await openPage(page, "desk");
     await click(action === "test" ? "test" : "run");
     await contains("feedback", "行情设置已更新");
     assert.deepEqual(requests.filter((req) => req.action === action).at(-1), { action, config: displayed });
-    if (action === "tick") await click("settingsTab");
+    if (action === "tick") await openPage(page, "settings");
   }
   await loc("kind").selectOption("hithink_mcp");
   await refresh({ offline: true });

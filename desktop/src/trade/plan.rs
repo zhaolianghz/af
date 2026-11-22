@@ -12,6 +12,7 @@ pub struct TakeProfitTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TradePlan {
+    #[serde(default)]
     pub id: i64,
     pub account_id: i64,
     pub symbol: String,
@@ -24,7 +25,9 @@ pub struct TradePlan {
     pub planned_qty: i64,
     pub status: String, // "draft", "active", "executed", "invalidated"
     pub thesis: Option<String>,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub updated_at: String,
 }
 
@@ -119,25 +122,23 @@ impl<'a> PlanService<'a> {
         account_id: Option<i64>,
         status: Option<&str>,
     ) -> Result<Vec<TradePlan>> {
-        let sql = match (account_id, status) {
-            (Some(aid), Some(st)) => format!(
-                "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json, max_risk_amt, planned_qty, status, thesis, created_at, updated_at
-                 FROM trade_plans WHERE account_id = {aid} AND status = '{st}' ORDER BY id DESC"
-            ),
-            (Some(aid), None) => format!(
-                "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json, max_risk_amt, planned_qty, status, thesis, created_at, updated_at
-                 FROM trade_plans WHERE account_id = {aid} ORDER BY id DESC"
-            ),
-            (None, Some(st)) => format!(
-                "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json, max_risk_amt, planned_qty, status, thesis, created_at, updated_at
-                 FROM trade_plans WHERE status = '{st}' ORDER BY id DESC"
-            ),
-            (None, None) => "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json, max_risk_amt, planned_qty, status, thesis, created_at, updated_at
-                             FROM trade_plans ORDER BY id DESC".to_string(),
-        };
+        self.list_plans_filtered(account_id, status, None)
+    }
 
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |r| {
+    pub fn list_plans_filtered(
+        &self,
+        account_id: Option<i64>,
+        status: Option<&str>,
+        symbol: Option<&str>,
+    ) -> Result<Vec<TradePlan>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json,
+                    max_risk_amt, planned_qty, status, thesis, created_at, updated_at
+             FROM trade_plans WHERE (?1 IS NULL OR account_id = ?1)
+                 AND (?2 IS NULL OR status = ?2) AND (?3 IS NULL OR symbol = ?3)
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![account_id, status, symbol], |r| {
             let tp_raw: String = r.get(7)?;
             let take_profits = serde_json::from_str(&tp_raw).unwrap_or_default();
             Ok(TradePlan {
@@ -168,8 +169,12 @@ impl<'a> PlanService<'a> {
     pub fn save_plan(&self, plan: &TradePlan) -> Result<i64> {
         let now = Utc::now().to_rfc3339();
         let tp_json = serde_json::to_string(&plan.take_profits)?;
-        if plan.id > 0 {
-            self.conn.execute(
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let id = if plan.id > 0 {
+            let updated = tx.execute(
                 "UPDATE trade_plans SET
                    account_id = ?1, symbol = ?2, side = ?3, entry_low = ?4, entry_high = ?5,
                    stop_loss = ?6, take_profits_json = ?7, max_risk_amt = ?8, planned_qty = ?9,
@@ -191,10 +196,10 @@ impl<'a> PlanService<'a> {
                     plan.id
                 ],
             )?;
-            self.sync_alerts(plan.id, plan)?;
-            Ok(plan.id)
+            anyhow::ensure!(updated == 1, "交易计划不存在");
+            plan.id
         } else {
-            self.conn.execute(
+            tx.execute(
                 "INSERT INTO trade_plans (account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json, max_risk_amt, planned_qty, status, thesis, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
@@ -203,10 +208,11 @@ impl<'a> PlanService<'a> {
                     plan.status, plan.thesis, now, now
                 ],
             )?;
-            let id = self.conn.last_insert_rowid();
-            self.sync_alerts(id, plan)?;
-            Ok(id)
-        }
+            tx.last_insert_rowid()
+        };
+        self.sync_alerts(id, plan)?;
+        tx.commit()?;
+        Ok(id)
     }
 
     pub fn update_status(&self, id: i64, new_status: &str) -> Result<()> {

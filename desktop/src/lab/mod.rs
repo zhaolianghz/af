@@ -56,6 +56,10 @@ pub fn call(dir: &Path, args: &Value) -> Result<Value> {
         .get("op")
         .and_then(Value::as_str)
         .context("缺少工作台操作")?;
+    dispatch(dir, op, args)
+}
+
+pub fn dispatch(dir: &Path, op: &str, args: &Value) -> Result<Value> {
     let mut db = open(dir)?;
     match op.split('.').next() {
         Some("data") => data::call(&mut db, dir, op, args),
@@ -92,8 +96,14 @@ pub fn call(dir: &Path, args: &Value) -> Result<Value> {
 
 pub fn command(dir: &Path, args: &Value) -> Result<Value> {
     let result = call(dir, args)?;
+    wait_for_run(dir, args["op"].as_str(), &result)?;
+    Ok(result)
+}
+
+// A one-shot CLI process must keep the worker alive until the run finishes.
+pub fn wait_for_run(dir: &Path, op: Option<&str>, result: &Value) -> Result<()> {
     if matches!(
-        args["op"].as_str(),
+        op,
         Some(
             "engine.run"
                 | "skill.run"
@@ -113,7 +123,7 @@ pub fn command(dir: &Path, args: &Value) -> Result<Value> {
             std::thread::sleep(Duration::from_millis(40));
         }
     }
-    Ok(result)
+    Ok(())
 }
 
 fn file_command(db: &mut Connection, dir: &Path, op: &str, a: &Value) -> Result<Value> {

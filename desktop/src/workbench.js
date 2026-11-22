@@ -58,36 +58,65 @@ function resetSelection() {
   $("search").value = "";
   $("filter").value = "all";
 }
-const WORKBENCH_TABS = [
-  "liveDesk",
-  "desk",
-  "portfolio",
-  "backtest",
-  "review",
-  "library",
-  "strategy",
-  "skills",
-  "assistant",
-  "flows",
-  "archive",
-  "settings",
+const pageLabels = {
+  liveDesk: "盯盘与计划", desk: "盘后选股", assistant: "研究助手", skills: "策略中心",
+  strategy: "策略研究", flows: "工作流", backtest: "组合回测", portfolio: "持仓与成交",
+  review: "交易复盘", archive: "任务与档案", library: "数据与股票池", settings: "行情与调度",
+};
+const harnessWorkspace = {
+  name: "研究 Harness", pages: ["assistant", "flows", "skills", "strategy", "desk", "library", "archive"],
+};
+const workspaces = [
+  { name: "今日工作台", pages: ["liveDesk", "desk", "assistant"] },
+  harnessWorkspace,
+  { name: "策略与回测", pages: ["skills", "strategy", "flows", "backtest"] },
+  { name: "账户账本", pages: ["portfolio"] },
+  { name: "复盘与档案", pages: ["review", "archive"] },
+  { name: "数据与设置", pages: ["library", "settings"] },
 ];
-function tab(name) {
+let activeWorkspace;
+const routes = new Map();
+for (const workspace of workspaces) {
+  const [home] = workspace.pages;
+  const button = node($("workspaceNav"), "button", workspace.name);
+  button.dataset.home = home;
+  button.onclick = () => tab(home, workspace);
+  workspace.button = button;
+}
+for (const [id, label] of Object.entries(pageLabels)) {
+  const workspace = workspaces.find(w => w !== harnessWorkspace && w.pages.includes(id));
+  const button = node($("workspacePages"), "button", label);
+  button.id = id + "Tab";
+  button.dataset.home = workspace.pages[0];
+  button.setAttribute("aria-controls", id);
+  button.onclick = () => tab(id);
+  routes.set(id, { button, workspace });
+}
+function tab(name, workspace) {
+  const selected = routes.get(name);
+  if (!selected) return;
   page = name;
-  for (const id of WORKBENCH_TABS) {
-    if ($(id)) $(id).hidden = id !== name;
-    if ($(id + "Tab")) $(id + "Tab").setAttribute("aria-current", id === name ? "page" : "false");
+  workspace ??= activeWorkspace?.pages.includes(name) ? activeWorkspace : selected.workspace;
+  if (activeWorkspace !== workspace) {
+    activeWorkspace = workspace;
+    for (const w of workspaces) w.button.setAttribute("aria-current", String(w === workspace));
+    for (const [id, { button }] of routes) button.hidden = !workspace.pages.includes(id);
+    // Reuse the actual page tabs, including their focus and accessibility targets.
+    $("workspacePages").append(...workspace.pages.map(id => routes.get(id).button));
+    $("workspacePages").hidden = workspace.pages.length === 1;
+    $("workspaceName").textContent = workspace.name;
   }
-  if ($(name + "Tab")) {
-    $("location").textContent = $(name + "Tab")
-      .textContent.slice(1)
-      .trim();
+  for (const [id, { button }] of routes) {
+    $(id).hidden = id !== name;
+    button.setAttribute("aria-current", id === name ? "page" : "false");
   }
+  $("location").textContent = selected.button.textContent;
+  $("projectChoice").hidden = ["liveDesk", "portfolio", "review", "settings", "backtest"].includes(name);
+  $("railSource").hidden = $("projectChoice").hidden;
   $("feedback").textContent = "";
   if (name === "desk") render();
   if (name === "liveDesk") initLiveDesk().catch(showError);
   if (name === "portfolio") loadPortfolioData().catch(showError);
-  if (name === "backtest") initBacktestView().catch(showError);
   if (name === "review") loadReviewData().catch(showError);
   if (name === "skills") showSkillCenter().catch(showError);
   if (name === "archive") {
@@ -96,10 +125,7 @@ function tab(name) {
   }
   if (name === "library" || name === "strategy") showResearchPage(name);
   if (name === "assistant" || name === "flows")
-    Promise.resolve(studioPage(name)).catch(showError);
-}
-for (const name of WORKBENCH_TABS) {
-  if ($(name + "Tab")) $(name + "Tab").onclick = () => tab(name);
+    return Promise.resolve(studioPage(name)).catch(showError);
 }
 function notice(text, error = false) {
   $("feedback").className = error ? "error" : "";
@@ -869,10 +895,6 @@ function clock() {
 clock();
 setInterval(clock, 30000);
 window.receive = (msg) => {
-  if (msg.action === "lab") {
-    resolveLab(msg);
-    return;
-  }
   if (msg.action === "review") {
     if (msg.error) {
       notice(msg.error, true);
@@ -958,14 +980,19 @@ fields();
 post("state");
 
 // --- TRADING WORKBENCH RUNTIME & VIEW CONTROLLERS ---
-let rpcReqId = 200;
+let rpcReqId = 0;
 const rpcHandlers = new Map();
 
 window.__af_rpc = function (op, payload = {}) {
   return new Promise((resolve, reject) => {
     const id = ++rpcReqId;
     rpcHandlers.set(id, { resolve, reject });
-    window.ipc.postMessage(JSON.stringify({ id, op, payload }));
+    try {
+      window.ipc.postMessage(JSON.stringify({ id, op, payload }));
+    } catch (error) {
+      rpcHandlers.delete(id);
+      reject(error);
+    }
   });
 };
 
@@ -998,12 +1025,8 @@ let activeLiveSymbol = "600519.SH";
 let currentLivePeriod = "1d";
 
 async function initLiveDesk() {
-  await updateSessionStatus();
-  await updateAccountCash();
-  await loadWatchlistItems();
-  await loadAlertEvents();
+  await Promise.all([updateSessionStatus(), updateAccountCash(), loadWatchlistItems(), loadAlertEvents()]);
   renderLiveChart(activeLiveSymbol, currentLivePeriod);
-  bindLiveDeskEvents();
 }
 
 async function updateSessionStatus() {
@@ -1042,30 +1065,17 @@ async function loadWatchlistItems() {
     tbody.innerHTML = "";
     items.forEach((item) => {
       const tr = document.createElement("tr");
-      // Generate synthetic live quote if market is closed
-      const isUp = item.symbol.endsWith("SH");
-      const fakePrice = item.symbol === "600519.SH" ? 1756.0 : (item.symbol === "000001.SZ" ? 11.85 : 28.5);
-      const fakePct = isUp ? 1.82 : -0.65;
-      const fakeVolRatio = 1.35;
-
-      tr.innerHTML = `
-        <td><strong>${item.symbol}</strong></td>
-        <td>${fmt(fakePrice)}</td>
-        <td class="${fakePct >= 0 ? 'text-green' : 'text-red'}">${fakePct >= 0 ? '+' : ''}${fakePct.toFixed(2)}%</td>
-        <td>${fakeVolRatio.toFixed(2)}</td>
-        <td><button class="sm-btn select-live-btn" data-symbol="${item.symbol}">图表</button></td>
-      `;
-      tr.onclick = (e) => {
-        if (e.target.tagName !== "BUTTON") selectLiveSymbol(item.symbol);
-      };
+      const bars = demoCandles(item.symbol, "1d");
+      const last = bars.at(-1), previous = bars.at(-2);
+      const change = (last.close / previous.close - 1) * 100;
+      const averageVolume = bars.slice(-6, -1).reduce((sum, bar) => sum + bar.volume, 0) / 5;
+      node(node(tr, "td", ""), "strong", item.symbol);
+      node(tr, "td", fmt(last.close));
+      node(tr, "td", (change >= 0 ? "+" : "") + fmt(change) + "%", change >= 0 ? "text-red" : "text-green");
+      node(tr, "td", fmt(last.volume / averageVolume));
+      node(node(tr, "td", ""), "button", "图表", "sm-btn");
+      tr.onclick = () => selectLiveSymbol(item.symbol);
       tbody.appendChild(tr);
-    });
-
-    tbody.querySelectorAll(".select-live-btn").forEach((btn) => {
-      btn.onclick = (e) => {
-        e.stopPropagation();
-        selectLiveSymbol(btn.dataset.symbol);
-      };
     });
   } catch (e) {
     tbody.innerHTML = `<tr><td colspan="5" class="error text-center">加载自选失败: ${e.message}</td></tr>`;
@@ -1073,34 +1083,57 @@ async function loadWatchlistItems() {
 }
 
 function selectLiveSymbol(sym) {
+  if (sym !== $("planSymbolInput").value) {
+    plannerDraft = null;
+    savedDeskPlan = null;
+    showPosition(0, 0, 0);
+  }
   activeLiveSymbol = sym;
   if ($("planSymbolInput")) $("planSymbolInput").value = sym;
   if ($("chartSymbolName")) $("chartSymbolName").textContent = sym;
   renderLiveChart(sym, currentLivePeriod);
 }
 
+// The watchlist and chart share the same reproducible demonstration prices.
+function demoCandles(symbol, period) {
+  const code = symbol.split(".")[0];
+  const reference = code === "600519" ? 1756 : code === "000001" ? 11.85 : 28.5;
+  const count = period === "1m" ? 60 : 30;
+  const scale = { "1m": 0.001, "5m": 0.002, "15m": 0.003, "60m": 0.005, "1d": 0.01 }[period];
+  const price = step => reference * (1 + scale * (Math.sin(step * 0.45) + step * 0.04));
+  return Array.from({ length: count }, (_, i) => {
+    const step = i - count + 1, close = price(step), open = price(step - 1);
+    return {
+      open, close,
+      high: Math.max(open, close) + reference * scale * 0.2,
+      low: Math.min(open, close) - reference * scale * 0.2,
+      volume: Math.round(100000 * (1 + 0.2 * Math.cos(step))),
+    };
+  });
+}
+
 function renderLiveChart(sym, period) {
   const canvas = $("liveChartCanvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  const w = (canvas.width = canvas.parentElement.clientWidth || 500);
-  const h = (canvas.height = 340);
+  const dpr = window.devicePixelRatio || 1;
+  const parentW = canvas.parentElement.clientWidth || 500;
+  const parentH = 340;
+  canvas.width = parentW * dpr;
+  canvas.height = parentH * dpr;
+  canvas.style.width = parentW + "px";
+  canvas.style.height = parentH + "px";
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  const w = parentW;
+  const h = parentH;
 
   ctx.clearRect(0, 0, w, h);
 
-  // Generate synthetic candles for demonstration
-  const count = period === "1m" ? 60 : 30;
-  const baseP = sym.startsWith("600519") ? 1750 : 25;
-  const prices = [];
-  for (let i = 0; i < count; i++) {
-    const change = Math.sin(i * 0.3) * 5 + (i * 0.2);
-    const close = baseP + change;
-    const open = close + (Math.random() - 0.5) * 2;
-    const high = Math.max(open, close) + Math.random() * 2;
-    const low = Math.min(open, close) - Math.random() * 2;
-    prices.push({ open, high, low, close });
-  }
-
+  const prices = demoCandles(sym, period);
+  const count = prices.length;
+  $("chartSymbolName").textContent = sym;
   const latest = prices[prices.length - 1];
   if ($("chartCurrentPrice")) {
     $("chartCurrentPrice").textContent = fmt(latest.close) + " 元";
@@ -1110,11 +1143,11 @@ function renderLiveChart(sym, period) {
   const maxP = Math.max(...prices.map((p) => p.high)) * 1.01;
   const range = maxP - minP || 1;
 
-  const getY = (val) => h - 20 - ((val - minP) / range) * (h - 50);
+  const getY = (val) => h - 50 - ((val - minP) / range) * (h - 90);
   const candleW = Math.max(3, (w - 60) / count - 3);
 
   // Grid lines
-  ctx.strokeStyle = "#edf1ea";
+  ctx.strokeStyle = "#f1f5f9";
   ctx.lineWidth = 1;
   for (let step = 0; step <= 4; step++) {
     const yVal = minP + (range / 4) * step;
@@ -1124,12 +1157,15 @@ function renderLiveChart(sym, period) {
     ctx.lineTo(w - 10, y);
     ctx.stroke();
 
-    ctx.fillStyle = "#8a9a90";
-    ctx.font = "10px sans-serif";
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px 'SF Mono', Menlo, Consolas, monospace";
     ctx.fillText(yVal.toFixed(1), 5, y + 3);
   }
 
-  // Draw Candles
+  // Volume Bar scaling
+  const maxVol = Math.max(...prices.map((p) => p.volume)) || 1;
+
+  // Draw Volume & Candles
   prices.forEach((p, i) => {
     const x = 50 + i * (candleW + 3);
     const openY = getY(p.open);
@@ -1138,16 +1174,24 @@ function renderLiveChart(sym, period) {
     const lowY = getY(p.low);
 
     const isUp = p.close >= p.open;
-    ctx.strokeStyle = isUp ? "#dc2626" : "#16a34a"; // A-share: Red up, Green down
-    ctx.fillStyle = isUp ? "#dc2626" : "#16a34a";
+    ctx.strokeStyle = isUp ? "#ef4444" : "#10b981"; // A-share: Red up, Green down
+    ctx.fillStyle = isUp ? "#ef4444" : "#10b981";
 
-    // High - Low wick
+    // Volume bar at bottom
+    const volH = Math.min(30, (p.volume / maxVol) * 30);
+    ctx.fillStyle = isUp ? "rgba(239, 68, 68, 0.3)" : "rgba(16, 185, 129, 0.3)";
+    ctx.fillRect(x, h - 8 - volH, candleW, volH);
+
+    // Candle Wick
+    ctx.strokeStyle = isUp ? "#ef4444" : "#10b981";
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.moveTo(x + candleW / 2, highY);
     ctx.lineTo(x + candleW / 2, lowY);
     ctx.stroke();
 
-    // Body
+    // Candle Body
+    ctx.fillStyle = isUp ? "#ef4444" : "#10b981";
     ctx.fillRect(x, Math.min(openY, closeY), candleW, Math.max(2, Math.abs(closeY - openY)));
   });
 
@@ -1167,7 +1211,7 @@ function renderLiveChart(sym, period) {
 
   // Draw MA5 line
   if (ma5.length > 0) {
-    ctx.strokeStyle = "#d97706";
+    ctx.strokeStyle = "#f59e0b";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ma5.forEach((pt, idx) => {
@@ -1200,47 +1244,52 @@ function renderLiveChart(sym, period) {
   const stopP = parseFloat($("planStopLossInput")?.value || "0");
   const targetP = parseFloat($("planTakeProfitInput")?.value || "0");
 
+  $("planEntryLvl").textContent = entryP > 0 ? fmt(entryP) : "—";
+  $("planSlLvl").textContent = stopP > 0 ? fmt(stopP) : "—";
+  $("planTpLvl").textContent = targetP > 0 ? fmt(targetP) : "—";
   if (entryP > 0 && entryP >= minP && entryP <= maxP) {
     const y = getY(entryP);
-    ctx.strokeStyle = "#08674e";
+    ctx.strokeStyle = "#6366f1";
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(40, y);
     ctx.lineTo(w - 10, y);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = "#08674e";
+    ctx.fillStyle = "#6366f1";
+    ctx.font = "bold 10px sans-serif";
     ctx.fillText("买入: " + entryP.toFixed(2), w - 85, y - 4);
-    if ($("planEntryLvl")) $("planEntryLvl").textContent = entryP.toFixed(2);
   }
 
   if (stopP > 0 && stopP >= minP && stopP <= maxP) {
     const y = getY(stopP);
-    ctx.strokeStyle = "#dc2626";
+    ctx.strokeStyle = "#ef4444";
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(40, y);
     ctx.lineTo(w - 10, y);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = "#dc2626";
+    ctx.fillStyle = "#ef4444";
+    ctx.font = "bold 10px sans-serif";
     ctx.fillText("止损: " + stopP.toFixed(2), w - 85, y - 4);
-    if ($("planSlLvl")) $("planSlLvl").textContent = stopP.toFixed(2);
   }
 
   if (targetP > 0 && targetP >= minP && targetP <= maxP) {
     const y = getY(targetP);
-    ctx.strokeStyle = "#16a34a";
+    ctx.strokeStyle = "#10b981";
     ctx.setLineDash([4, 4]);
     ctx.beginPath();
     ctx.moveTo(40, y);
     ctx.lineTo(w - 10, y);
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillStyle = "#16a34a";
+    ctx.fillStyle = "#10b981";
+    ctx.font = "bold 10px sans-serif";
     ctx.fillText("止盈: " + targetP.toFixed(2), w - 85, y - 4);
-    if ($("planTpLvl")) $("planTpLvl").textContent = targetP.toFixed(2);
   }
+
+  ctx.restore();
 }
 
 async function loadAlertEvents() {
@@ -1276,121 +1325,130 @@ function appendAlertEvent(ev) {
   container.prepend(div);
 }
 
+let savedDeskPlan = null;
+let plannerDraft = null;
+
+function deskSymbol(value) {
+  const symbol = value.trim().toUpperCase();
+  if (!/^\d{6}$/.test(symbol)) return symbol;
+  if (/^(6|900)/.test(symbol)) return symbol + ".SH";
+  if (/^[023]/.test(symbol)) return symbol + ".SZ";
+  if (/^([48]|920)/.test(symbol)) return symbol + ".BJ";
+  return symbol;
+}
+
+function planTerms() {
+  return {
+    symbol: deskSymbol($("planSymbolInput").value),
+    entry_price: $("planEntryHighInput").valueAsNumber,
+    stop_loss: $("planStopLossInput").valueAsNumber,
+    target_price: $("planTakeProfitInput").valueAsNumber,
+    max_risk_amt: $("planMaxRiskInput").valueAsNumber,
+  };
+}
+
+function showPosition(qty, capital, ratio) {
+  $("calcQty").textContent = qty;
+  $("calcHand").textContent = fmt(qty / 100);
+  $("calcRatio").textContent = fmt(ratio);
+  $("calcCapital").textContent = fmt(capital);
+}
+
+async function sizePlan(terms) {
+  if (!terms.symbol || !(terms.entry_price > terms.stop_loss && terms.stop_loss > 0 && terms.target_price > terms.entry_price && terms.max_risk_amt > 0)) {
+    throw Error("请填写标的、有效的止损价、买入价、止盈价和风险金额。");
+  }
+  const size = await window.__af_rpc("trade.plan.calculate_position", { account_id: 1, ...terms });
+  if (JSON.stringify(terms) !== JSON.stringify(planTerms())) throw Error("参数已变更，请重新计算。");
+  showPosition(size.planned_qty, size.planned_capital, size.risk_reward_ratio);
+  return size;
+}
+
+function applyPlannerDraft(draft) {
+  if (page !== "liveDesk") tab("liveDesk");
+  $("phaseIntraBtn").click();
+  selectLiveSymbol(deskSymbol(draft.symbol));
+  $("planEntryHighInput").value = draft.entry_high;
+  $("planStopLossInput").value = draft.stop_loss;
+  $("planTakeProfitInput").value = draft.take_profits[0]?.target_price ?? "";
+  $("planMaxRiskInput").value = draft.max_risk_amt;
+  plannerDraft = draft;
+  savedDeskPlan = null;
+  showPosition(draft.planned_qty, draft.planned_qty * (draft.entry_low + draft.entry_high) / 2, draft.risk_reward_ratio);
+  renderLiveChart(activeLiveSymbol, currentLivePeriod);
+  notice(draft.thesis);
+}
+
+async function submitPaperOrder(order) {
+  if (!order.symbol || !(order.price > 0) || !Number.isSafeInteger(order.qty) || order.qty <= 0) {
+    throw Error("请填写有效的证券代码、价格和股数。");
+  }
+  const preview = await window.__af_rpc("trade.broker.preview", order);
+  if (!preview.risk_check.passed) throw Error(preview.risk_check.errors.join("；"));
+  const side = order.side === "BUY" ? "买入" : "卖出";
+  if (!confirm("确认模拟" + side + " " + order.symbol + " " + order.qty + " 股？价格 " + fmt(order.price) + " 元，预计税费 " + fmt(preview.total_fee) + " 元。")) return null;
+  return window.__af_rpc("trade.broker.submit", { ...order, confirm_token: preview.confirm_token });
+}
+
 function bindLiveDeskEvents() {
-  if ($("calcPlanBtn")) {
-    $("calcPlanBtn").onclick = async () => {
-      const entry = parseFloat($("planEntryHighInput").value);
-      const sl = parseFloat($("planStopLossInput").value);
-      const tp = parseFloat($("planTakeProfitInput").value);
-      const maxRisk = parseFloat($("planMaxRiskInput").value);
-      try {
-        const res = await window.__af_rpc("trade.plan.calculate_position", {
-          total_assets: 1000000,
-          max_risk_amt: maxRisk,
-          entry_price: entry,
-          stop_loss: sl,
-          target_price: tp,
-        });
-        $("calcQty").textContent = res.planned_qty;
-        $("calcHand").textContent = res.planned_qty / 100;
-        $("calcRatio").textContent = res.risk_reward_ratio.toFixed(2);
-        $("calcCapital").textContent = fmt(res.planned_capital);
-        renderLiveChart(activeLiveSymbol, currentLivePeriod);
-      } catch (err) {
-        alert("计算失败: " + err.message);
-      }
+  for (const input of document.querySelectorAll(".plan-card input")) {
+    input.oninput = () => {
+      savedDeskPlan = null;
+      plannerDraft = null;
+      showPosition(0, 0, 0);
+      renderLiveChart(activeLiveSymbol, currentLivePeriod);
     };
   }
-
-  if ($("savePlanBtn")) {
-    $("savePlanBtn").onclick = async () => {
-      const sym = $("planSymbolInput").value.trim();
-      const entry = parseFloat($("planEntryHighInput").value);
-      const sl = parseFloat($("planStopLossInput").value);
-      const tp = parseFloat($("planTakeProfitInput").value);
-      const maxRisk = parseFloat($("planMaxRiskInput").value);
-      const qty = parseInt($("calcQty").textContent) || 100;
-
+  $("planSymbolInput").onchange = () => {
+    const sym = deskSymbol($("planSymbolInput").value);
+    if (sym) selectLiveSymbol(sym);
+  };
+  $("calcPlanBtn").onclick = () => sizePlan(planTerms()).catch(showError);
+  $("savePlanBtn").onclick = async () => {
+    const button = $("savePlanBtn");
+    button.disabled = true;
+    try {
+      const terms = planTerms();
+      const draft = plannerDraft;
+      const qty = draft?.planned_qty ?? (await sizePlan(terms)).planned_qty;
+      if (!(qty > 0)) throw Error("请先核对计划仓位。");
+      const plan = {
+        id: savedDeskPlan?.id ?? 0, account_id: 1, symbol: terms.symbol, side: "BUY",
+        entry_low: draft?.entry_low ?? terms.entry_price * 0.98,
+        entry_high: terms.entry_price, stop_loss: terms.stop_loss,
+        take_profits: draft?.take_profits ?? [{ target_price: terms.target_price, close_ratio: 1 }],
+        max_risk_amt: terms.max_risk_amt, planned_qty: qty, status: "active",
+        thesis: draft?.thesis ?? null,
+      };
+      const saved = await window.__af_rpc("trade.plan.save", plan);
+      if (JSON.stringify(terms) === JSON.stringify(planTerms())) savedDeskPlan = saved;
+      notice("已激活交易计划 #" + saved.id + " 和对应预警。");
+    } catch (error) {
+      showError(error);
+    } finally {
+      button.disabled = false;
+    }
+  };
+  for (const [id, side] of [["quickBuyBtn", "BUY"], ["quickSellBtn", "SELL"]]) {
+    const button = $(id);
+    button.onclick = async () => {
+      button.disabled = true;
       try {
-        await window.__af_rpc("trade.plan.save", {
-          account_id: 1,
-          symbol: sym,
-          side: "BUY",
-          entry_low: entry * 0.98,
-          entry_high: entry,
-          stop_loss: sl,
-          take_profits: [{ target_price: tp, close_ratio: 1.0 }],
-          max_risk_amt: maxRisk,
-          planned_qty: qty,
-          status: "active",
-          thesis: "实战计划：突破前高放量介入",
+        const terms = planTerms();
+        const qty = side === "SELL" ? 100 : (plannerDraft?.planned_qty ?? (await sizePlan(terms)).planned_qty);
+        const receipt = await submitPaperOrder({
+          account_id: 1, symbol: terms.symbol, side, price: terms.entry_price, qty,
+          plan_id: side === "BUY" ? savedDeskPlan?.id : undefined,
         });
-        alert(`交易计划已保存！已自动激活买入价 (${entry})、止损位 (${sl}) 与止盈位 (${tp}) 的实时预警规则。`);
-        await loadAlertEvents();
-      } catch (err) {
-        alert("保存计划失败: " + err.message);
-      }
-    };
-  }
-
-  if ($("quickBuyBtn")) {
-    $("quickBuyBtn").onclick = async () => {
-      const sym = $("planSymbolInput").value.trim();
-      const price = parseFloat($("planEntryHighInput").value) || 100;
-      const qty = parseInt($("calcQty").textContent) || 100;
-      if (!confirm(`确认按市价约 ${price} 模拟买入 ${sym} ${qty} 股（A 股 T+1 制度，今日不可卖出）？`)) return;
-
-      try {
-        const preview = await window.__af_rpc("trade.broker.preview", {
-          account_id: 1,
-          symbol: sym,
-          side: "BUY",
-          price,
-          qty,
-        });
-        const receipt = await window.__af_rpc("trade.broker.submit", {
-          account_id: 1,
-          symbol: sym,
-          side: "BUY",
-          price,
-          qty,
-          confirm_token: preview.confirm_token,
-        });
-        alert(`模拟买入成功！成交均价: ${receipt.price}，成交股数: ${receipt.qty}，税费: ${fmt(receipt.total_fee)} 元。今日买入受 T+1 规则保护已锁定。`);
-        await updateAccountCash();
-      } catch (err) {
-        alert("买入失败: " + err.message);
-      }
-    };
-  }
-
-  if ($("quickSellBtn")) {
-    $("quickSellBtn").onclick = async () => {
-      const sym = $("planSymbolInput").value.trim();
-      const price = parseFloat($("planEntryHighInput").value) || 100;
-      const qty = 100;
-      if (!confirm(`确认卖出 ${sym} ${qty} 股？`)) return;
-
-      try {
-        const preview = await window.__af_rpc("trade.broker.preview", {
-          account_id: 1,
-          symbol: sym,
-          side: "SELL",
-          price,
-          qty,
-        });
-        const receipt = await window.__af_rpc("trade.broker.submit", {
-          account_id: 1,
-          symbol: sym,
-          side: "SELL",
-          price,
-          qty,
-          confirm_token: preview.confirm_token,
-        });
-        alert(`模拟卖出成功！成交均价: ${receipt.price}，总股数: ${receipt.qty}，印花税及佣金: ${fmt(receipt.total_fee)} 元。`);
-        await updateAccountCash();
-      } catch (err) {
-        alert("卖出被拦截: " + err.message);
+        if (receipt) {
+          if (side === "BUY") savedDeskPlan = null;
+          notice("模拟成交 #" + receipt.fill_id + " · " + receipt.qty + " 股 · 税费 " + fmt(receipt.total_fee) + " 元");
+          await updateAccountCash();
+        }
+      } catch (error) {
+        showError(error);
+      } finally {
+        button.disabled = false;
       }
     };
   }
@@ -1402,7 +1460,7 @@ function bindLiveDeskEvents() {
       try {
         await window.__af_rpc("trade.watchlist.add_item", {
           watchlist_id: 1,
-          symbol: sym.trim().toUpperCase(),
+          symbol: deskSymbol(sym),
           note: "手动添加",
         });
         await loadWatchlistItems();
@@ -1427,30 +1485,38 @@ function bindLiveDeskEvents() {
 }
 
 // 2. PORTFOLIO & LEDGER CONTROLLER
+let portfolioRequest = 0;
 async function loadPortfolioData() {
+  const ticket = ++portfolioRequest;
   const accountSelect = $("portfolioAccountSelect");
   try {
     const accounts = await window.__af_rpc("trade.ledger.accounts");
-    if (accountSelect && accounts) {
-      accountSelect.innerHTML = accounts.map((a) => `<option value="${a.id}">${a.name} (${a.mode === 'paper' ? '模拟盘' : '实盘手工'})</option>`).join("");
-    }
-  } catch (e) {
-    console.error(e);
+    if (ticket !== portfolioRequest) return;
+    const current = Number(accountSelect.value);
+    setOptions(accountSelect, accounts.map(a => ({
+      value: a.id, label: a.name + (a.mode === "paper" ? "（模拟盘）" : "（手工账本）"),
+    })), accounts.some(a => a.id === current) ? current : accounts[0]?.id);
+    accountSelect.onchange = () => loadPortfolioData().catch(showError);
+  } catch (error) {
+    showError(error);
+    return;
   }
 
   const aid = parseInt(accountSelect?.value) || 1;
   try {
     const summary = await window.__af_rpc("trade.ledger.summary", { account_id: aid });
+    if (ticket !== portfolioRequest) return;
     if ($("portTotalAssets")) $("portTotalAssets").textContent = fmt(summary.total_asset);
     if ($("portCash")) $("portCash").textContent = fmt(summary.account.cash);
     if ($("portMarketVal")) $("portMarketVal").textContent = fmt(summary.market_val);
     if ($("portTotalPnl")) {
       $("portTotalPnl").textContent = (summary.total_pnl >= 0 ? "+" : "") + fmt(summary.total_pnl);
-      $("portTotalPnl").className = summary.total_pnl >= 0 ? "text-green" : "text-red";
+      $("portTotalPnl").className = summary.total_pnl >= 0 ? "text-red" : "text-green";
     }
     if ($("portTotalPnlRatio")) {
       const r = summary.total_pnl_ratio * 100;
       $("portTotalPnlRatio").textContent = (r >= 0 ? "+" : "") + r.toFixed(2) + "%";
+      $("portTotalPnlRatio").className = r >= 0 ? "text-red" : "text-green";
     }
     if ($("portPositionRatio")) $("portPositionRatio").textContent = (summary.position_ratio * 100).toFixed(1) + "%";
 
@@ -1471,8 +1537,8 @@ async function loadPortfolioData() {
             <td>${fmt(p.avg_cost)}</td>
             <td>${fmt(p.close_price)}</td>
             <td>${fmt(p.market_val)}</td>
-            <td class="${isPnlUp ? 'text-green' : 'text-red'}">${isPnlUp ? '+' : ''}${fmt(p.unrealized_pnl)}</td>
-            <td class="${isPnlUp ? 'text-green' : 'text-red'}">${isPnlUp ? '+' : ''}${(p.pnl_ratio * 100).toFixed(2)}%</td>
+            <td class="${isPnlUp ? 'text-red' : 'text-green'}">${isPnlUp ? '+' : ''}${fmt(p.unrealized_pnl)}</td>
+            <td class="${isPnlUp ? 'text-red' : 'text-green'}">${isPnlUp ? '+' : ''}${(p.pnl_ratio * 100).toFixed(2)}%</td>
             <td>
               <button class="sm-btn port-sell-btn" data-symbol="${p.symbol}" data-price="${p.close_price}" data-sellable="${p.sellable_qty}">卖出</button>
             </td>
@@ -1492,25 +1558,15 @@ async function loadPortfolioData() {
             const qty = prompt(`请输入要卖出 ${sym} 的股数 (当前可卖 ${sellable}):`, sellable);
             if (!qty) return;
             try {
-              const preview = await window.__af_rpc("trade.broker.preview", {
-                account_id: aid,
-                symbol: sym,
-                side: "SELL",
-                price,
-                qty: parseInt(qty),
-              });
-              await window.__af_rpc("trade.broker.submit", {
-                account_id: aid,
-                symbol: sym,
-                side: "SELL",
-                price,
-                qty: parseInt(qty),
-                confirm_token: preview.confirm_token,
-              });
-              alert("卖出订单已执行！");
+              btn.disabled = true;
+              const receipt = await submitPaperOrder({ account_id: aid, symbol: sym, side: "SELL", price, qty: Number(qty) });
+              if (!receipt) return;
+              notice("模拟卖出已成交 · 流水 #" + receipt.fill_id);
               await loadPortfolioData();
             } catch (err) {
-              alert("卖出失败: " + err.message);
+              showError(err);
+            } finally {
+              btn.disabled = false;
             }
           };
         });
@@ -1521,6 +1577,7 @@ async function loadPortfolioData() {
     const fBody = $("fillsBody");
     if (fBody) {
       const fills = await window.__af_rpc("trade.ledger.fills", { account_id: aid, limit: 30 });
+      if (ticket !== portfolioRequest) return;
       if (!fills || fills.length === 0) {
         fBody.innerHTML = '<tr><td colspan="9" class="muted text-center">暂无成交流水</td></tr>';
       } else {
@@ -1540,7 +1597,7 @@ async function loadPortfolioData() {
       }
     }
   } catch (err) {
-    console.error("Failed to load portfolio data", err);
+    showError(err);
   }
 
   // Bind CSV Import toggles
@@ -1574,7 +1631,7 @@ async function loadPortfolioData() {
 }
 
 // 3. BACKTEST CONTROLLER
-async function initBacktestView() {
+function bindBacktestEvents() {
   if ($("runBacktestBtn")) {
     $("runBacktestBtn").onclick = async () => {
       const initCash = parseFloat($("btInitCash").value) || 1000000;
@@ -1647,8 +1704,18 @@ function renderBacktestCurve(navSeries) {
   const canvas = $("btNavCanvas");
   if (!canvas || !navSeries || navSeries.length === 0) return;
   const ctx = canvas.getContext("2d");
-  const w = (canvas.width = canvas.parentElement.clientWidth || 800);
-  const h = (canvas.height = 240);
+  const dpr = window.devicePixelRatio || 1;
+  const parentW = canvas.parentElement.clientWidth || 800;
+  const parentH = 240;
+  canvas.width = parentW * dpr;
+  canvas.height = parentH * dpr;
+  canvas.style.width = parentW + "px";
+  canvas.style.height = parentH + "px";
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+  const w = parentW;
+  const h = parentH;
 
   ctx.clearRect(0, 0, w, h);
 
@@ -1659,22 +1726,53 @@ function renderBacktestCurve(navSeries) {
 
   const getY = (val) => h - 25 - ((val - minNav) / range) * (h - 45);
 
+  // Grid lines
+  ctx.strokeStyle = "#f1f5f9";
+  ctx.lineWidth = 1;
+  for (let step = 0; step <= 3; step++) {
+    const val = minNav + (range / 3) * step;
+    const y = getY(val);
+    ctx.beginPath();
+    ctx.moveTo(50, y);
+    ctx.lineTo(w - 20, y);
+    ctx.stroke();
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px 'SF Mono', Menlo, monospace";
+    ctx.fillText(val.toFixed(2), 10, y + 3);
+  }
+
   // Base 1.0 Line
   const base1Y = getY(1.0);
-  ctx.strokeStyle = "#cad4c9";
+  ctx.strokeStyle = "#cbd5e1";
   ctx.lineWidth = 1;
-  ctx.setLineDash([3, 3]);
+  ctx.setLineDash([4, 4]);
   ctx.beginPath();
   ctx.moveTo(50, base1Y);
   ctx.lineTo(w - 20, base1Y);
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.fillStyle = "#8a9a90";
-  ctx.font = "10px sans-serif";
-  ctx.fillText("基准 (1.00)", 10, base1Y + 3);
+  ctx.fillStyle = "#64748b";
+  ctx.font = "10px 'SF Mono', Menlo, monospace";
+  ctx.fillText("基准 (1.00)", 10, base1Y - 4);
+
+  // Gradient Area under curve
+  const grad = ctx.createLinearGradient(0, getY(maxNav), 0, h - 25);
+  grad.addColorStop(0, "rgba(37, 99, 235, 0.22)");
+  grad.addColorStop(1, "rgba(37, 99, 235, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(50, h - 25);
+  navSeries.forEach((d, i) => {
+    const x = 50 + (i / (navSeries.length - 1)) * (w - 70);
+    const y = getY(d.nav);
+    ctx.lineTo(x, y);
+  });
+  ctx.lineTo(w - 20, h - 25);
+  ctx.closePath();
+  ctx.fill();
 
   // NAV Curve
-  ctx.strokeStyle = "#08674e";
+  ctx.strokeStyle = "#2563eb";
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   navSeries.forEach((d, i) => {
@@ -1688,69 +1786,131 @@ function renderBacktestCurve(navSeries) {
   // Draw end point marker
   const lastX = w - 20;
   const lastY = getY(navSeries[navSeries.length - 1].nav);
-  ctx.fillStyle = "#08674e";
+  ctx.fillStyle = "#2563eb";
   ctx.beginPath();
   ctx.arc(lastX, lastY, 4, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillText(navSeries[navSeries.length - 1].nav.toFixed(3), lastX - 35, lastY - 8);
+  ctx.fillStyle = "#1e40af";
+  ctx.font = "bold 11px 'SF Mono', Menlo, monospace";
+  ctx.fillText(navSeries[navSeries.length - 1].nav.toFixed(3), lastX - 38, lastY - 8);
+
+  ctx.restore();
 }
 
 // 4. REVIEW & JOURNAL CONTROLLER
-async function loadReviewData() {
-  try {
-    const plans = await window.__af_rpc("trade.plan.list", { status: "executed" });
-    const pList = $("attrPlansList");
-    if (pList && plans) {
-      if (plans.length === 0) {
-        pList.innerHTML = '<span class="muted">今日暂无已执行计划</span>';
-      } else {
-        pList.innerHTML = plans.map((p) => `<div><strong>${p.symbol}</strong> 入场 ${p.entry_high} · 止损 ${p.stop_loss} · 目标股数 ${p.planned_qty}</div>`).join("");
-      }
-    }
+let journal = null;
+let reviewReport = null;
+let reviewRequest = 0;
+let savingJournal = false;
+const journalDirty = () => journal && $("journalContent").value !== journal.content;
 
-    const fills = await window.__af_rpc("trade.ledger.fills", { account_id: 1, limit: 10 });
-    const fList = $("attrFillsList");
-    if (fList && fills) {
-      if (fills.length === 0) {
-        fList.innerHTML = '<span class="muted">今日暂无成交记录</span>';
-      } else {
-        fList.innerHTML = fills.map((f) => `<div><strong>${f.symbol}</strong> ${f.side === 'BUY' ? '买入' : '卖出'} ${f.qty} 股 @ ${fmt(f.price)} (${f.trade_time.slice(11, 19)})</div>`).join("");
-      }
-    }
-
-    // Load Trading Memory
-    await loadMemoryData();
-  } catch (e) {
-    console.error(e);
-  }
-
-  if ($("aiDraftReviewBtn")) {
-    $("aiDraftReviewBtn").onclick = async () => {
-      $("aiDraftReviewBtn").disabled = true;
-      $("aiDraftReviewBtn").textContent = "正在生成 AI 复盘草稿…";
-      try {
-        const reply = await window.__af_rpc("ai.agent.run", { role: "reviewer", account_id: 1 });
-        if ($("journalContent") && reply.report) {
-          const rep = reply.report;
-          $("journalContent").value = `## 今日交易复盘报告 · ${rep.review_date}\n\n${rep.summary_notes}\n\n### 纪律执行评分: ${(rep.discipline_adherence_rate * 100).toFixed(1)}%\n- 计划执行度：买卖价位严格遵守预设风控带\n- 行为偏差记录：\n${rep.execution_deviations.map(d => "  * " + d).join("\n")}\n\n### AI 提议沉淀：\n${rep.proposed_rules.map(r => `  * [${r.rule_code}] ${r.title}: ${r.reasoning}`).join("\n")}`;
-        }
-        await loadMemoryData();
-        alert("已由 Reviewer Agent 生成复盘报告，提议已同步写入待确认列表！");
-      } catch (err) {
-        alert("生成复盘失败: " + err.message);
-      } finally {
-        $("aiDraftReviewBtn").disabled = false;
-        $("aiDraftReviewBtn").textContent = "生成 AI 复盘草稿";
-      }
-    };
-  }
-
-  if ($("saveJournalBtn")) {
-    $("saveJournalBtn").onclick = () => {
-      alert("复盘笔记与归因记录已保存至本地工作区！");
-    };
-  }
+function updateJournalActions() {
+  $("saveJournalBtn").disabled = savingJournal || !journalDirty();
+  $("reloadJournalBtn").disabled = !journal || savingJournal;
+  $("appendReviewBtn").disabled = !journal || reviewReport?.review_date !== journal.day;
 }
+
+function renderReviewReport() {
+  const panel = $("aiEvidenceBox");
+  panel.hidden = !reviewReport || reviewReport.review_date !== journal?.day;
+  if (!panel.hidden) {
+    const report = reviewReport;
+    const body = $("aiEvidenceList");
+    body.replaceChildren();
+    node(body, "p", report.summary_notes);
+    for (const line of report.execution_deviations) node(body, "p", line);
+    if (report.proposed_rules.length) node(body, "p", "新提议可在下方「AI 记忆提议」中审阅。");
+    node(body, "small", "依据记录 · " + report.evidence_ids.join("、"));
+  }
+  updateJournalActions();
+}
+
+async function loadReviewData() {
+  const request = ++reviewRequest;
+  const pinDay = journalDirty() || savingJournal;
+  const { execution, content } = await window.__af_rpc("trade.review.day", {
+    account_id: 1, ...(pinDay ? { day: journal.day } : {}),
+  });
+  if (request !== reviewRequest || page !== "review") return;
+  if (!journalDirty() && !savingJournal) {
+    journal = { day: execution.day, content };
+    $("journalContent").value = content;
+    $("journalContent").disabled = false;
+    $("journalStatus").textContent = "";
+  }
+  $("reviewDay").textContent = execution.day + " · 上海 · 默认模拟账户";
+  const run = view?.runs.find(r => r.day === execution.day);
+  $("attrSignalsList").textContent = run
+    ? (run.picks.length ? run.picks.map(p => p.symbol).join("、") : "当日筛选无入选证券")
+    : "当日无在线筛选记录";
+  const plans = $("attrPlansList"), fills = $("attrFillsList");
+  plans.replaceChildren();
+  fills.replaceChildren();
+  for (const p of execution.plans) node(plans, "div", p.symbol + " · 计划 #" + p.id + " · " + p.planned_qty + " 股");
+  if (!execution.plans.length) node(plans, "span", "当日无关联计划", "muted");
+  for (const f of execution.fills) node(fills, "div", f.symbol + " · " + (f.side === "BUY" ? "买入" : "卖出") + " " + f.qty + " 股 · " + fmt(f.price) + " 元");
+  if (!execution.fills.length) node(fills, "span", "当日无成交记录", "muted");
+  renderReviewReport();
+  await loadMemoryData();
+}
+
+$("journalContent").oninput = () => {
+  $("journalStatus").textContent = journalDirty() ? "有未保存的修改" : "";
+  updateJournalActions();
+};
+$("appendReviewBtn").onclick = () => {
+  const editor = $("journalContent");
+  const report = reviewReport;
+  if (!journal || report?.review_date !== journal.day) return;
+  const lines = [report.summary_notes, ...report.execution_deviations, ...report.proposed_rules.map(r => r.title + " · " + r.reasoning)];
+  const draft = lines.join("\n");
+  if (!editor.value.includes(draft)) editor.value = [editor.value, draft].filter(Boolean).join("\n\n");
+  editor.oninput();
+  editor.focus();
+};
+$("saveJournalBtn").onclick = async () => {
+  if (!journalDirty() || savingJournal) return;
+  const content = $("journalContent").value;
+  savingJournal = true;
+  updateJournalActions();
+  try {
+    await window.__af_rpc("trade.review.save", { account_id: 1, day: journal.day, content, previous: journal.content });
+    journal.content = content;
+    $("journalStatus").textContent = journalDirty() ? "有新的未保存修改" : "已保存到本地账本";
+  } catch (error) {
+    $("journalStatus").textContent = error.message;
+  } finally {
+    savingJournal = false;
+    updateJournalActions();
+  }
+};
+$("reloadJournalBtn").onclick = async () => {
+  if (!journal || savingJournal || (journalDirty() && !confirm("重新读取将放弃本窗口尚未保存的笔记，继续吗？"))) return;
+  const editor = $("journalContent");
+  const current = journal, draft = editor.value;
+  try {
+    const loaded = await window.__af_rpc("trade.review.day", { account_id: 1, day: current.day });
+    if (journal !== current || editor.value !== draft || savingJournal) return;
+    journal.content = loaded.content;
+    editor.value = loaded.content;
+    editor.oninput();
+  } catch (error) {
+    $("journalStatus").textContent = error.message;
+  }
+};
+$("aiDraftReviewBtn").onclick = async () => {
+  const button = $("aiDraftReviewBtn");
+  button.disabled = true;
+  try {
+    const reply = await window.__af_rpc("ai.agent.run", { role: "reviewer", account_id: 1 });
+    reviewReport = reply.report;
+    if (page === "review") await loadReviewData();
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = false;
+  }
+};
 
 // 5. TRADING MEMORY CONTROLLER
 async function loadMemoryData() {
@@ -1857,7 +2017,6 @@ function initPhaseNavigation() {
   const btns = [
     { btn: $("phasePreBtn"), pane: $("preMarketPane"), phase: "pre_market" },
     { btn: $("phaseIntraBtn"), pane: $("intraDayPane"), phase: "intra_day" },
-    { btn: $("phasePostBtn"), pane: $("postMarketPane"), phase: "post_market" },
   ];
 
   function setPhase(phase) {
@@ -1872,8 +2031,8 @@ function initPhaseNavigation() {
         }
       }
     });
-    if (phase === "pre_market") runScanner();
-    if (phase === "post_market") runPostMarketSummary();
+    if (phase === "pre_market" && !scannerLoaded && !$("runScannerBtn").disabled) runScanner();
+
   }
 
   btns.forEach(b => {
@@ -1885,9 +2044,7 @@ function initPhaseNavigation() {
   if ($("runScannerBtn")) {
     $("runScannerBtn").onclick = () => runScanner();
   }
-  if ($("runPostMarketReviewBtn")) {
-    $("runPostMarketReviewBtn").onclick = () => runPostMarketSummary();
-  }
+  $("phasePostBtn").onclick = () => tab("review");
 
   // Memory tab switcher
   const memTabs = [
@@ -1931,76 +2088,51 @@ function initPhaseNavigation() {
   }
 }
 
-async function runScanner() {
+let scannerLoaded = false;
+let scanRequest = 0;
+function renderCandidates(candidates) {
+  scannerLoaded = true;
   const grid = $("scannerCandidateGrid");
-  if (!grid) return;
-  grid.innerHTML = '<div class="muted text-center" style="grid-column:1/-1; padding:30px;">Scanner Agent 正在结合本地量价突破与标的档案进行扫描…</div>';
-  try {
-    const res = await window.__af_rpc("ai.agent.run", { role: "scanner", query: "盘前放量突破候选" });
-    if (res.candidates && res.candidates.length > 0) {
-      grid.innerHTML = res.candidates.map(c => `
-        <div class="candidate-card">
-          <div class="card-top">
-            <div>
-              <h4>${c.name}</h4>
-              <small class="muted">${c.symbol} · ${c.sector}</small>
-            </div>
-            <div class="price-tag text-green">${fmt(c.current_price)}</div>
-          </div>
-          <div class="candidate-levels">
-            <span>支撑: ${c.support}</span>
-            <span>阻力: ${c.resistance}</span>
-            <span>ATR: ${c.atr}</span>
-          </div>
-          <div class="candidate-thesis"><strong>多头依据:</strong> ${c.bull_thesis}</div>
-          <div class="candidate-bear"><strong>风险防守:</strong> ${c.bear_risk}</div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:10px;">
-            <small class="muted">证据: ${c.evidence_ids[0] || 'evi_local'}</small>
-            <button class="primary sm-btn" onclick="draftPlanForCandidate('${c.symbol}')">📝 起草交易计划</button>
-          </div>
-        </div>
-      `).join("");
-    } else {
-      grid.innerHTML = '<div class="muted text-center" style="grid-column:1/-1; padding:30px;">未发现符合突破门槛的候选标的</div>';
-    }
-  } catch (e) {
-    grid.innerHTML = `<div class="text-red text-center" style="grid-column:1/-1; padding:30px;">扫描失败: ${e.message}</div>`;
+  grid.replaceChildren();
+  if (!candidates.length) node(grid, "p", "本次扫描无候选标的", "muted");
+  for (const c of candidates) {
+    const card = node(grid, "article", "", "candidate-card");
+    const head = node(card, "div", "", "card-top");
+    const title = node(head, "div", "");
+    node(title, "h4", c.name);
+    node(title, "small", c.symbol + " · " + c.sector, "muted");
+    node(head, "div", fmt(c.current_price), "price-tag");
+    const levels = node(card, "div", "", "candidate-levels");
+    node(levels, "span", "支撑 " + fmt(c.support));
+    node(levels, "span", "阻力 " + fmt(c.resistance));
+    node(levels, "span", "ATR " + fmt(c.atr));
+    node(card, "p", c.bull_thesis, "candidate-thesis");
+    node(card, "p", c.bear_risk, "candidate-bear");
+    const actions = node(card, "div", "", "actions");
+    node(actions, "small", c.evidence_ids.join("、"), "muted");
+    actionButton(actions, "起草交易计划", () => draftPlanForCandidate(c.symbol), "primary sm-btn");
   }
 }
 
-window.draftPlanForCandidate = async function(sym) {
-  $("phaseIntraBtn").click();
-  $("planSymbolInput").value = sym;
-  await updateActiveSymbol(sym);
-  await calculatePlanPosition();
-  alert(`已载入标的 ${sym}，并由 Planner Agent 结合支撑阻力与 A 股手数约束完成智能算仓！`);
-};
-
-async function runPostMarketSummary() {
-  const box = $("postMarketReportBox");
-  if (!box) return;
-  box.innerHTML = '<div class="muted text-center" style="padding:30px;">Reviewer Agent 正在拉取持仓盈亏、执行流水与纪律遵循度…</div>';
+async function runScanner() {
+  const request = ++scanRequest;
+  $("runScannerBtn").disabled = true;
   try {
-    const res = await window.__af_rpc("ai.agent.run", { role: "reviewer", account_id: 1 });
-    const rep = res.report;
-    box.innerHTML = `
-      <div class="report-kpi-grid">
-        <div class="kpi-card"><label>复盘日期</label><strong>${rep.review_date}</strong></div>
-        <div class="kpi-card"><label>账户总资产</label><strong>${fmt(rep.total_assets)}</strong></div>
-        <div class="kpi-card"><label>累计盈亏</label><strong class="${rep.day_pnl >= 0 ? 'text-green' : 'text-red'}">${fmt(rep.day_pnl)} (${rep.day_pnl_pct.toFixed(2)}%)</strong></div>
-        <div class="kpi-card"><label>纪律遵守率</label><strong class="text-green">${(rep.discipline_adherence_rate * 100).toFixed(1)}%</strong></div>
-      </div>
-      <div style="font-size:14px; line-height:1.6; color:#1e293b; margin-bottom:12px;"><strong>归因纪律总结:</strong> ${rep.summary_notes}</div>
-      <div class="deviations-list">
-        <strong>⚠️ 识别到的行为偏差:</strong>
-        <ul>${rep.execution_deviations.map(d => `<li>${d}</li>`).join("")}</ul>
-      </div>
-      <div style="margin-top:12px; font-size:12px; color:#065f46;">
-        💡 已提议 ${rep.proposed_rules.length} 条纪律沉淀，请在下方「复盘与交易日志 → AI 记忆提议」中审阅采纳。
-      </div>
-    `;
-  } catch (e) {
-    box.innerHTML = `<div class="text-red text-center" style="padding:30px;">复盘失败: ${e.message}</div>`;
+    const result = await window.__af_rpc("ai.agent.run", { role: "scanner", query: "盘前放量突破候选" });
+    if (request === scanRequest) renderCandidates(result.candidates);
+  } catch (error) {
+    showError(error);
+  } finally {
+    $("runScannerBtn").disabled = false;
+  }
+}
+
+async function draftPlanForCandidate(symbol) {
+  try {
+    const result = await window.__af_rpc("ai.agent.run", { role: "planner", symbol, account_id: 1 });
+    applyPlannerDraft(result.draft);
+  } catch (error) {
+    showError(error);
   }
 }
 
@@ -2016,6 +2148,7 @@ function initCommandPalette() {
   const resContent = $("paletteResultContent");
   const resEvidence = $("paletteEvidenceArea");
 
+  let commandRequest = 0;
   function openPalette() {
     if (modal) modal.hidden = false;
     if (input) {
@@ -2026,6 +2159,7 @@ function initCommandPalette() {
   }
 
   function closePalette() {
+    ++commandRequest;
     if (modal) modal.hidden = true;
   }
 
@@ -2043,43 +2177,70 @@ function initCommandPalette() {
     }
   });
 
+  async function openHarness(draft) {
+    const request = ++commandRequest;
+    await tab("assistant", harnessWorkspace);
+    if (request !== commandRequest || page !== "assistant" || activeWorkspace !== harnessWorkspace) return;
+    const composer = $("st-chat-input");
+    if (draft) {
+      const combined = [composer.value, draft].filter(Boolean).join("\n");
+      if (combined.length > composer.maxLength) {
+        resArea.hidden = false;
+        resTitle.textContent = "研究指令过长";
+        resRole.textContent = "研究 Harness";
+        resContent.textContent = "研究草稿和补充内容合计最多 " + composer.maxLength + " 字，请缩短后再转入。";
+        resEvidence.textContent = "";
+        input.focus();
+        return;
+      }
+      composer.value = combined;
+    }
+    closePalette();
+    composer.focus();
+  }
+
   async function executeCmd(text) {
-    if (!text || !text.trim()) return;
-    if (resArea) resArea.hidden = false;
-    if (resContent) resContent.innerHTML = '<span class="muted">正在调度专职 Multi-Agent 编排执行并调取确定性证据…</span>';
+    const query = text.trim();
+    if (!query) return;
+    const harness = query.match(/^(?:研究\s*)?(?:harness|herness)(?:[\s:：]+([\s\S]*))?$/i);
+    if (harness) return openHarness(harness[1]?.trim());
+    const request = ++commandRequest;
+    resArea.hidden = false;
+    resTitle.textContent = "正在执行…";
+    resContent.replaceChildren();
+    resEvidence.textContent = "";
     try {
       const res = await window.__af_rpc("ai.command_palette", { text });
-      if (resTitle) resTitle.textContent = `执行完成 · ${res.role.toUpperCase()} Agent`;
-      if (resRole) resRole.textContent = res.role;
-      if (resContent) {
-        if (res.role === "planner") {
-          resContent.innerHTML = `
-            <div style="background:#f0fdf4; border:1px solid #86efac; padding:10px; border-radius:6px;">
-              <div><strong>标的:</strong> ${res.draft.symbol} · <strong>计划买入区间:</strong> [${res.draft.entry_low}, ${res.draft.entry_high}]</div>
-              <div><strong>计划止损:</strong> ${res.draft.stop_loss} · <strong>建议仓位:</strong> ${res.draft.planned_qty} 股 · <strong>盈亏比:</strong> ${res.draft.risk_reward_ratio.toFixed(2)}R</div>
-              <div style="margin-top:6px; color:#15803d;"><strong>风控体检:</strong> ${res.draft.risk_check_passed ? '✅ 通过所有硬性风控' : '⚠️ 存在风控拦截'}</div>
-              <div style="margin-top:4px; font-size:12px;">${res.draft.thesis}</div>
-            </div>
-          `;
-        } else if (res.role === "scanner") {
-          resContent.innerHTML = `
-            <div>${res.summary}</div>
-            <div style="margin-top:8px;">${res.candidates.map(c => `• <strong>${c.name} (${c.symbol})</strong>: 现价 ${c.current_price} 元 · 支撑 ${c.support}`).join("<br>")}</div>
-          `;
-        } else if (res.role === "reviewer") {
-          resContent.innerHTML = `
-            <div>${res.summary}</div>
-            <div style="margin-top:6px; color:#065f46;"><strong>纪律遵循度:</strong> ${(res.report.discipline_adherence_rate * 100).toFixed(1)}%</div>
-          `;
-        } else {
-          resContent.innerHTML = `<div>${res.summary || JSON.stringify(res)}</div>`;
-        }
+      if (request !== commandRequest) return;
+      if (res.role === "reviewer") {
+        reviewReport = res.report;
+        closePalette();
+        tab("review");
+        return;
       }
-      if (resEvidence) {
-        resEvidence.innerHTML = `<strong>证据引用 (Evidence IDs):</strong> ${res.evidence_citations ? res.evidence_citations.join(", ") : '本地确定性引擎验证'}`;
+      if (res.role === "scanner") {
+        ++scanRequest;
+        renderCandidates(res.candidates);
+        closePalette();
+        tab("liveDesk");
+        $("phasePreBtn").click();
+        return;
       }
-    } catch (err) {
-      if (resContent) resContent.innerHTML = `<span class="text-red">执行出错: ${err.message}</span>`;
+      resTitle.textContent = res.draft ? "交易计划草稿" : "指令结果";
+      resRole.textContent = res.role;
+      node(resContent, "p", res.summary);
+      if (res.draft) {
+        node(resContent, "p", res.draft.thesis);
+        for (const reason of res.draft.risk_errors) node(resContent, "p", reason, "error");
+        const apply = node(resContent, "button", "带入交易计划");
+        apply.onclick = () => { closePalette(); applyPlannerDraft(res.draft); };
+      }
+      resEvidence.textContent = (res.evidence_citations ?? []).join("、");
+    } catch (error) {
+      if (request === commandRequest) {
+        resTitle.textContent = "指令执行失败";
+        resContent.textContent = error.message;
+      }
     }
   }
 
@@ -2091,7 +2252,13 @@ function initCommandPalette() {
     });
   }
 
-  document.querySelectorAll(".pal-shortcut").forEach(b => {
+  $("paletteHarnessBtn").onclick = () => openHarness(input.value.trim()).catch(showError);
+  $("paletteRulesBtn").onclick = () => {
+    closePalette();
+    tab("review");
+    $("memRulesTab").click();
+  };
+  document.querySelectorAll(".pal-shortcut[data-cmd]").forEach(b => {
     b.onclick = () => {
       const cmd = b.getAttribute("data-cmd");
       if (input) input.value = cmd;
@@ -2100,17 +2267,12 @@ function initCommandPalette() {
   });
 }
 
-// Initialize Phase & Command Palette on DOM ready
 document.addEventListener("DOMContentLoaded", () => {
+  bindLiveDeskEvents();
+  bindBacktestEvents();
   initPhaseNavigation();
   initCommandPalette();
-  tab("liveDesk");
-});
-
-if (document.readyState === "complete" || document.readyState === "interactive") {
-  initPhaseNavigation();
-  initCommandPalette();
-  tab("liveDesk");
-}
-
-
+  const start = document.body.dataset.startPage;
+  if (start === "assistant" || start === "desk") tab(start, harnessWorkspace);
+  else tab("liveDesk");
+}, { once: true });

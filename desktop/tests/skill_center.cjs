@@ -1,8 +1,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { run } = require("./desktop_ui.cjs");
+const { run, openPage } = require("./desktop_ui.cjs");
 
 async function exercise(page, lab) {
+  await openPage(page, "desk");
   const dialog = page.locator("#labDialog");
   const result = async (skill, node) => {
     const jobs = await lab("engine.list", { origin: "skill:" + skill });
@@ -10,7 +11,7 @@ async function exercise(page, lab) {
     return {id, data: await lab("engine.artifact", { id, node })};
   };
   async function openSkill(title) {
-    await page.locator("#skillsTab").click();
+    await openPage(page, "skills");
     await page.locator("#skillCatalog article").filter({has: page.getByRole("heading", {name: title, exact: true})})
       .getByRole("button", {name: "配置并运行"}).click();
   }
@@ -64,7 +65,7 @@ async function exercise(page, lab) {
   const original = await lab("engine.get", {id: report.id});
   const draft = await lab("flow.draft.save", {project:active.id, name:"量价周报", plan:original.plan});
   const version = await lab("flow.publish", {id:draft.id, trial:report.id});
-  await page.locator("#skillsTab").click();
+  await openPage(page, "skills");
   await page.locator("#publishedSkills").getByRole("button", {name:"运行此版本"}).click();
   await dialog.getByRole("button", {name:"打开研究结果"}).waitFor();
   const job = (await lab("engine.list", {origin:"workflow"})).runs[0];

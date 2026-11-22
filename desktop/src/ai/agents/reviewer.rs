@@ -1,6 +1,6 @@
 use crate::ai::gateway::LlmGateway;
 use crate::ai::tools::ToolRegistry;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,9 @@ pub struct ReviewReport {
     pub day_pnl: f64,
     pub day_pnl_pct: f64,
     pub total_assets: f64,
-    pub discipline_adherence_rate: f64,
+    pub discipline_adherence_rate: Option<f64>,
+    pub fill_count: usize,
+    pub linked_fill_count: usize,
     pub execution_deviations: Vec<String>,
     pub summary_notes: String,
     pub proposed_rules: Vec<ProposedRuleUpdate>,
@@ -45,66 +47,69 @@ impl<'a> ReviewerAgent<'a> {
     }
 
     pub fn review(&self, account_id: i64, _gateway: &mut LlmGateway) -> Result<ReviewerResult> {
-        let tools = ToolRegistry::new(self.conn);
-        let mut evidence_ids = Vec::new();
-
-        // 1. Account summary
-        let acc_res =
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let tools = ToolRegistry::new(&tx);
+        let account =
             tools.call_tool("ledger.account_summary", &json!({"account_id": account_id}))?;
-        evidence_ids.push(acc_res.evidence_id.clone());
-
-        // 2. Active rules
-        let rules_res = tools.call_tool("memory.query_rules", &json!({}))?;
-        evidence_ids.push(rules_res.evidence_id.clone());
-
-        let total_assets = acc_res.data["total_assets"].as_f64().unwrap_or(1_000_000.0);
-        let total_pnl = acc_res.data["total_pnl"].as_f64().unwrap_or(0.0);
-        let pnl_pct = acc_res.data["pnl_pct"].as_f64().unwrap_or(0.0);
-
-        let today = Utc::now().format("%Y-%m-%d").to_string();
-
-        let deviations = vec![
-            "早盘自选标的高开追入，未等待 5 分钟成交量确认".to_string(),
-            "有一笔持仓浮亏触及预警线时，未在第一时间核对分时量价，有轻微犹豫".to_string(),
-        ];
-
-        let proposed = vec![ProposedRuleUpdate {
-            rule_code: "RULE_TIMING_005".to_string(),
-            title: "开盘前15分钟冷静观察".to_string(),
-            content: "9:30-9:45 集合竞价撮合后波动剧烈，除非提前挂好计划单，否则严禁追高追涨"
-                .to_string(),
-            category: "timing".to_string(),
-            reasoning: "基于今日开盘追高造成的日内回撤，建议增设开盘冷静期纪律".to_string(),
-        }];
-
-        let notes = format!(
-            "今日复盘完成。账户当前总资产 {:.2} 元，累计盈亏 {:.2} 元 ({:.2}%)。计划执行纪律评分: 92.5%。识别到 1 条纪律改进建议，已存入待确认提议列表供审阅采纳。",
-            total_assets, total_pnl, pnl_pct
-        );
-
-        // Store proposal in memory_proposals table for user approval
-        let mem = crate::memory::MemoryService::new(self.conn);
-        for p in &proposed {
-            let _ = mem.create_proposal(
-                "new_rule",
-                Some(&p.rule_code),
-                &p.title,
-                &p.reasoning,
-                &json!({
-                    "rule_code": p.rule_code,
-                    "title": p.title,
-                    "content": p.content,
-                    "category": p.category
-                }),
-            );
+        let total_assets = account.data["total_assets"]
+            .as_f64()
+            .context("账户总资产缺失")?;
+        let total_pnl = account.data["total_pnl"].as_f64().context("账户盈亏缺失")?;
+        let pnl_pct = account.data["pnl_pct"].as_f64().context("账户收益率缺失")?;
+        let today = Utc::now()
+            .with_timezone(&crate::model::shanghai())
+            .date_naive()
+            .to_string();
+        let execution = crate::trade::review::DayExecution::load(&tx, account_id, today.clone())?;
+        let fill_count = execution.fills.len();
+        let linked = execution.linked_count;
+        let unlinked = fill_count - linked;
+        let mut evidence_ids = vec![account.evidence_id];
+        evidence_ids.extend(execution.fills.iter().map(|f| format!("fill:{}", f.id)));
+        let mut deviations = Vec::new();
+        let mut proposed = Vec::new();
+        if unlinked > 0 {
+            deviations.push(format!("当日有 {unlinked} 笔成交未关联匹配的交易计划。"));
+            let code = "RULE_LINK_FILL";
+            let known: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memory_proposals WHERE proposal_type='new_rule' AND target_key=?1)
+                     OR EXISTS(SELECT 1 FROM memory_rules WHERE rule_code=?1)",
+                [code], |r| r.get(0),
+            )?;
+            if !known {
+                let rule = ProposedRuleUpdate {
+                    rule_code: code.into(),
+                    title: "记录成交对应的交易计划".into(),
+                    content: "执行计划时关联成交记录，便于盘后核对。".into(),
+                    category: "execution".into(),
+                    reasoning: deviations[0].clone(),
+                };
+                crate::memory::MemoryService::new(&tx).create_proposal(
+                    "new_rule",
+                    Some(code),
+                    &rule.title,
+                    &rule.reasoning,
+                    &json!(rule),
+                )?;
+                proposed.push(rule);
+            }
         }
+        tx.commit()?;
+        let notes = format!(
+            "账户总资产 {total_assets:.2} 元，累计盈亏 {total_pnl:.2} 元（{pnl_pct:.2}%）。当日成交 {fill_count} 笔，其中 {linked} 笔可关联交易计划。"
+        );
 
         let report = ReviewReport {
             review_date: today,
             day_pnl: total_pnl,
             day_pnl_pct: pnl_pct,
             total_assets,
-            discipline_adherence_rate: 0.925,
+            discipline_adherence_rate: (fill_count > 0).then(|| linked as f64 / fill_count as f64),
+            fill_count,
+            linked_fill_count: linked,
             execution_deviations: deviations,
             summary_notes: notes.clone(),
             proposed_rules: proposed,

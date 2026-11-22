@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +73,26 @@ pub struct TradeFill {
     pub source_run_id: Option<i64>,
 }
 
+impl TradeFill {
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            account_id: r.get(1)?,
+            symbol: r.get(2)?,
+            side: r.get(3)?,
+            qty: r.get(4)?,
+            price: r.get(5)?,
+            fee_commission: r.get(6)?,
+            fee_stamp: r.get(7)?,
+            fee_transfer: r.get(8)?,
+            trade_time: r.get(9)?,
+            broker_ref: r.get(10)?,
+            plan_id: r.get(11)?,
+            source_run_id: r.get(12)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Position {
     pub symbol: String,
@@ -97,7 +117,7 @@ pub struct AccountSummary {
 }
 
 pub struct LedgerService<'a> {
-    conn: &'a Connection,
+    pub(super) conn: &'a Connection,
 }
 
 impl<'a> LedgerService<'a> {
@@ -186,6 +206,37 @@ impl<'a> LedgerService<'a> {
         plan_id: Option<i64>,
         source_run_id: Option<i64>,
     ) -> Result<TradeFill> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let fill = self.insert_fill(
+            account_id,
+            symbol,
+            side,
+            qty,
+            price,
+            trade_time,
+            broker_ref,
+            plan_id,
+            source_run_id,
+        )?;
+        tx.commit()?;
+        Ok(fill)
+    }
+
+    pub(super) fn insert_fill(
+        &self,
+        account_id: i64,
+        symbol: &str,
+        side: &str,
+        qty: i64,
+        price: f64,
+        trade_time: Option<&str>,
+        broker_ref: Option<&str>,
+        plan_id: Option<i64>,
+        source_run_id: Option<i64>,
+    ) -> Result<TradeFill> {
         let account = self.get_account(account_id)?;
         let norm_side = side.to_uppercase();
         if norm_side != "BUY" && norm_side != "SELL" {
@@ -254,10 +305,11 @@ impl<'a> LedgerService<'a> {
 
         // If plan_id exists and side matches, update plan status
         if let Some(pid) = plan_id {
-            let _ = self.conn.execute(
-                "UPDATE trade_plans SET status = 'executed', updated_at = ?1 WHERE id = ?2",
-                params![time_str, pid],
-            );
+            let updated = self.conn.execute(
+                "UPDATE trade_plans SET status = 'executed', updated_at = ?1 WHERE id = ?2 AND account_id=?3 AND symbol=?4 AND side=?5",
+                params![time_str, pid, account_id, symbol, norm_side],
+            )?;
+            anyhow::ensure!(updated == 1, "成交与关联计划的账户、标的或方向不匹配");
         }
 
         Ok(TradeFill {
@@ -296,7 +348,8 @@ impl<'a> LedgerService<'a> {
             ))
         })?;
 
-        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let shanghai = crate::model::shanghai();
+        let today = Utc::now().with_timezone(&shanghai).date_naive();
 
         use std::collections::HashMap;
         struct PosCalc {
@@ -323,7 +376,13 @@ impl<'a> LedgerService<'a> {
             if side == "BUY" {
                 entry.total_qty += qty;
                 entry.total_cost += price * qty as f64 + fee;
-                if time.starts_with(&today) {
+                let day = chrono::DateTime::parse_from_rfc3339(&time)
+                    .map(|instant| instant.with_timezone(&shanghai).date_naive())
+                    .ok()
+                    .or_else(|| {
+                        chrono::NaiveDate::parse_from_str(time.get(..10)?, "%Y-%m-%d").ok()
+                    });
+                if day == Some(today) {
                     entry.today_bought_qty += qty;
                 }
             } else if side == "SELL" {
@@ -403,28 +462,36 @@ impl<'a> LedgerService<'a> {
         })
     }
 
+    pub(super) fn fill_by_reference(
+        &self,
+        account_id: i64,
+        reference: &str,
+    ) -> Result<Option<TradeFill>> {
+        Ok(self.conn.query_row(
+            "SELECT id, account_id, symbol, side, qty, price, fee_commission, fee_stamp, fee_transfer, trade_time, broker_ref, plan_id, source_run_id
+             FROM trades_fills WHERE account_id=?1 AND broker_ref=?2",
+            params![account_id, reference], TradeFill::from_row,
+        ).optional()?)
+    }
+
     pub fn list_fills(&self, account_id: i64, limit: i64) -> Result<Vec<TradeFill>> {
+        self.fills_for_day(account_id, limit, None)
+    }
+
+    pub fn fills_for_day(
+        &self,
+        account_id: i64,
+        limit: i64,
+        day: Option<&str>,
+    ) -> Result<Vec<TradeFill>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, account_id, symbol, side, qty, price, fee_commission, fee_stamp, fee_transfer, trade_time, broker_ref, plan_id, source_run_id
-             FROM trades_fills WHERE account_id = ?1 ORDER BY trade_time DESC, id DESC LIMIT ?2",
+             FROM trades_fills WHERE account_id = ?1 AND (?3 IS NULL OR
+               CASE WHEN substr(trade_time, -1)='Z' OR (length(trade_time)>10 AND substr(trade_time, -6, 1) IN ('+','-'))
+                    THEN date(trade_time, '+8 hours') ELSE substr(trade_time, 1, 10) END = ?3)
+             ORDER BY trade_time DESC, id DESC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![account_id, limit], |r| {
-            Ok(TradeFill {
-                id: r.get(0)?,
-                account_id: r.get(1)?,
-                symbol: r.get(2)?,
-                side: r.get(3)?,
-                qty: r.get(4)?,
-                price: r.get(5)?,
-                fee_commission: r.get(6)?,
-                fee_stamp: r.get(7)?,
-                fee_transfer: r.get(8)?,
-                trade_time: r.get(9)?,
-                broker_ref: r.get(10)?,
-                plan_id: r.get(11)?,
-                source_run_id: r.get(12)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![account_id, limit, day], TradeFill::from_row)?;
         let mut fills = Vec::new();
         for r in rows {
             fills.push(r?);
@@ -462,13 +529,17 @@ impl<'a> LedgerService<'a> {
         .context("缺少成交日期列")?;
         let sym_idx =
             find_col(&["证券代码", "代码", "symbol", "code"]).context("缺少证券代码列")?;
-        let side_idx =
-            find_col(&["操作", "买卖标志", "方向", "side", "type"]).context("缺少交易方向列")?;
+        let side_idx = find_col(&["操作", "买卖标志", "买卖方向", "方向", "side", "type"])
+            .context("缺少交易方向列")?;
         let qty_idx =
             find_col(&["成交数量", "数量", "qty", "volume", "shares"]).context("缺少成交数量列")?;
         let price_idx =
             find_col(&["成交价格", "成交均价", "价格", "price"]).context("缺少成交价格列")?;
 
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         let mut imported = 0;
         for result in rdr.records() {
             let record = result?;
@@ -515,7 +586,7 @@ impl<'a> LedgerService<'a> {
                 continue;
             }
 
-            self.record_fill(
+            self.insert_fill(
                 account_id,
                 &symbol,
                 side,
@@ -529,6 +600,7 @@ impl<'a> LedgerService<'a> {
             imported += 1;
         }
 
+        tx.commit()?;
         Ok(imported)
     }
 }

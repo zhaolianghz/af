@@ -1,7 +1,5 @@
-// Promise bridge to the same local Rust dispatcher used by --lab.
-const labReplies = new Map();
-let labSequence = 0,
-  labState = null,
+const labApi = window.__af_rpc;
+let labState = null,
   offlineReport = null,
   replayView = null,
   comparison = null;
@@ -9,25 +7,6 @@ let deskGeneration = 0,
   symbolGeneration = 0,
   loadedProject = null,
   researchBusy = false;
-function labApi(op, fields = {}) {
-  const id = ++labSequence;
-  return new Promise((resolve, reject) => {
-    labReplies.set(id, { resolve, reject });
-    try {
-      post("lab", { id, body: { ...fields, op } });
-    } catch (e) {
-      labReplies.delete(id);
-      reject(e);
-    }
-  });
-}
-function resolveLab(msg) {
-  const p = labReplies.get(msg.id);
-  if (!p) return;
-  labReplies.delete(msg.id);
-  if (msg.error) p.reject(new Error(msg.error));
-  else p.resolve(msg.payload);
-}
 const showError = (e) => notice(e?.message || String(e), true);
 function listen(id, fn, event = "click") {
   $(id).addEventListener(event, (e) => {
@@ -257,12 +236,12 @@ function activeVersions() {
   const { dataset, pool, strategy } = labState.active;
   return [dataset, pool, strategy].join("/");
 }
-async function restoreDesk() {
+async function restoreDesk(navigate = true) {
   const project = labState.active.id,
     focus = await labApi("desk.restore", { project });
   if (project !== labState.active.id) return true;
   if (focus?.versions === activeVersions() && focus.run) {
-    await openLabRun(focus.run, focus.day, focus.symbol, focus.node);
+    await openLabRun(focus.run, focus.day, focus.symbol, focus.node, navigate);
     return true;
   }
   if (labState.active.run) {
@@ -270,6 +249,8 @@ async function restoreDesk() {
       labState.active.run,
       labState.active.date,
       labState.active.symbol,
+      undefined,
+      navigate,
     );
     return true;
   }
@@ -279,7 +260,7 @@ async function startingDesk() {
   await syncLab(true);
   localDesk = true;
   try {
-    if (await restoreDesk()) return;
+    if (await restoreDesk(false)) return;
   } catch (e) {
     showError(e);
   }
@@ -292,7 +273,10 @@ async function backToResearch() {
   if (replayView) {
     showResearchDay(replayView.day);
     tab("desk");
-  } else await startingDesk();
+  } else {
+    tab("desk");
+    await startingDesk();
+  }
 }
 function textStatus(target, msg) {
   $(target).textContent = msg;
@@ -421,7 +405,7 @@ async function openLabRun(id, day, selectedSymbol, nodeId, navigate = true) {
   const run = await labApi("engine.get", { id });
   if (generation !== deskGeneration) return;
   if (!["success", "partial"].includes(run.status)) {
-    await openJob(id);
+    if (navigate) await openJob(id);
     return;
   }
   const plan = run.plan;
@@ -432,16 +416,16 @@ async function openLabRun(id, day, selectedSymbol, nodeId, navigate = true) {
     plan.nodes.find((n) => n.tool === "replay") ||
     plan.nodes.find((n) => isSignalPattern(n.tool));
   if (!target) {
-    await openJob(id);
+    if (navigate) await openJob(id);
     return;
   }
   if (isSignalPattern(target.tool)) {
-    await showPatternResult(id, target.id, day, selectedSymbol);
+    if (navigate) await showPatternResult(id, target.id, day, selectedSymbol);
     return;
   }
   if (target.tool === "report" || target.tool === "explain") {
     if (target.tool === "report") {
-      await showSkillReport(id, target.id);
+      if (navigate) await showSkillReport(id, target.id);
       return;
     }
     day = day || target.params?.date;
@@ -449,11 +433,11 @@ async function openLabRun(id, day, selectedSymbol, nodeId, navigate = true) {
     target = findNode(plan, target.inputs.result);
   }
   if (target && isSignalPattern(target.tool)) {
-    await showPatternResult(id, target.id, day, selectedSymbol);
+    if (navigate) await showPatternResult(id, target.id, day, selectedSymbol);
     return;
   }
   if (!target || !["replay", "compare"].includes(target.tool)) {
-    await openJob(id);
+    if (navigate) await openJob(id);
     return;
   }
   const result = await labApi("engine.artifact", { id, node: target.id });
@@ -876,7 +860,8 @@ listen("newProject", () =>
     await chooseProject(p.id);
   }),
 );
-async function chooseProject(id) {
+async function chooseProject(id, keepPage = false) {
+  const origin = page;
   ++deskGeneration;
   await labApi("data.project.select", { id });
   await syncLab(true);
@@ -886,14 +871,17 @@ async function chooseProject(id) {
   snapshot = null;
   comparison = null;
   $("differences").hidden = true;
-  if (!(await restoreDesk())) {
+  if (keepPage) {
+    await restoreDesk(false);
+    if (origin === page) tab(origin);
+  } else if (!(await restoreDesk())) {
     tab("desk");
     render();
   }
 }
 listen(
   "projectChoice",
-  () => chooseProject(Number($("projectChoice").value)),
+  () => chooseProject(Number($("projectChoice").value), true),
   "change",
 );
 listen(

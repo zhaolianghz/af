@@ -1,8 +1,9 @@
 // Run from any directory: node desktop/tests/studio_acceptance.cjs [path/to/af-desktop]
 const assert = require("node:assert/strict");
-const { run } = require("./desktop_ui.cjs");
+const { run, openPage } = require("./desktop_ui.cjs");
 
 async function exercise(page, lab) {
+  await openPage(page, "desk");
   const click = (id) => page.locator("#" + id).click();
   const log = page.locator("#st-transcript");
   const action = (within, label) => within.getByRole("button", { name: label, exact: true }).last().click();
@@ -31,7 +32,7 @@ async function exercise(page, lab) {
   await homepage();
   const state = await lab("data.state");
   const project = state.active.id;
-  await click("assistantTab");
+  await page.getByRole("navigation", { name: "工作区", exact: true }).getByRole("button", { name: "研究 Harness" }).click();
   await page.getByRole("heading", { name: "开始一项研究" }).waitFor();
   await log.getByRole("button", { name: /区间回放/ }).click();
   await send(await page.locator("#st-chat-input").inputValue());
@@ -201,10 +202,11 @@ async function exercise(page, lab) {
   await textIn("#st-session-title", "验收会话");
 
   await page.reload();
+  await openPage(page, "desk");
   await homepage();
-  await click("assistantTab");
+  await openPage(page, "assistant");
   await textIn("#st-session-title", "验收会话");
-  await click("flowsTab");
+  await openPage(page, "flows");
   await textIn("#st-flow-saved", "已发布 v1");
   assert.equal(await page.locator(".st-graph-node").count(), 7);
   await page.setViewportSize({ width: 860, height: 600 });
@@ -214,7 +216,7 @@ async function exercise(page, lab) {
   await scheduleVersion.waitFor();
   assert.equal(await scheduleVersion.inputValue(), String(published.id));
   assert.equal((await lab("schedule.list", { project })).schedules.length, 0);
-  await click("flowsTab");
+  await openPage(page, "flows");
   await textIn("#st-flow-saved", "已发布 v1");
 
   // An unfinished graph and its inspector settings survive reload before its first trial.
@@ -231,8 +233,9 @@ async function exercise(page, lab) {
   assert.equal(saved.plan.nodes.find((n) => n.id === "explain").params.symbol, "000001.SZ");
   assert.equal(saved.layout.collapsed.explain, true);
   await page.reload();
+  await openPage(page, "desk");
   await homepage();
-  await click("flowsTab");
+  await openPage(page, "flows");
   await textIn("#st-issues", "report");
   assert.equal(await page.locator("#st-flow-name").inputValue(), unfinished.name);
   assert.equal(await card("explain").getAttribute("data-collapsed"), "true");

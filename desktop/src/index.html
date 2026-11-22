@@ -14,35 +14,13 @@
       /* STUDIO_CSS */
     </style>
   </head>
-  <body>
+  <body data-start-page="liveDesk">
     <aside class="rail">
       <div class="brand">
         <span class="monogram" aria-hidden="true">af</span
         ><strong>AF Selector</strong>
       </div>
-      <nav aria-label="工作区">
-        <div class="nav-section-title">AI 实战工作台</div>
-        <button id="liveDeskTab" aria-current="page"><i aria-hidden="true">⚡</i>今日工作台</button>
-        <button id="backtestTab"><i aria-hidden="true">📈</i>策略与回测实验室</button>
-        <button id="portfolioTab"><i aria-hidden="true">💼</i>账本与风控中心</button>
-        <button id="reviewTab"><i aria-hidden="true">🧠</i>复盘与记忆库</button>
-
-        <div class="nav-section-title" style="margin-top:16px;">配置与档案</div>
-        <button id="settingsTab"><i aria-hidden="true">⚙</i>行情与市场档案</button>
-
-        <details class="legacy-nav-collapse" style="margin-top:12px;">
-          <summary class="legacy-nav-summary"><i aria-hidden="true">▾</i> 离线筛选研究 (旧版)</summary>
-          <div class="legacy-buttons">
-            <button id="deskTab"><i aria-hidden="true">▥</i>盘后选股工作台</button>
-            <button id="libraryTab"><i aria-hidden="true">▦</i>数据与股票池</button>
-            <button id="skillsTab"><i aria-hidden="true">◈</i>策略中心</button>
-            <button id="strategyTab"><i aria-hidden="true">∿</i>策略研究</button>
-            <button id="assistantTab"><i aria-hidden="true">◌</i>研究助手</button>
-            <button id="flowsTab"><i aria-hidden="true">⌘</i>工作流</button>
-            <button id="archiveTab"><i aria-hidden="true">▤</i>任务与档案</button>
-          </div>
-        </details>
-      </nav>
+      <nav id="workspaceNav" aria-label="工作区"></nav>
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
           >正在读取本地项目</small
@@ -52,7 +30,7 @@
     <main>
       <header class="mast">
         <div class="crumb">
-          AI 实战工作台 <span>/</span> <b id="location">今日工作台</b>
+          <span id="workspaceName">今日工作台</span><span aria-hidden="true">/</span><b id="location">盯盘与计划</b>
         </div>
         <div class="actions">
           <button id="cmdPaletteBtn" class="cmd-k-pill" title="快捷键 Cmd+K"><i aria-hidden="true">⌘</i> <b>Cmd+K</b> AI 指挥中心</button>
@@ -60,6 +38,7 @@
           <time id="clock"></time>
         </div>
       </header>
+      <nav id="workspacePages" aria-label="工作区页面"></nav>
       <section id="desk" hidden>
         <div class="heading">
           <div>
@@ -298,12 +277,12 @@
       <section id="liveDesk" class="live-desk-pane">
         <div class="heading">
           <div>
-            <h1>今日盯盘 · AI 实战工作台</h1>
-            <p id="liveSessionStatus"><span class="badge" id="sessionBadge">获取交易时段…</span> <span id="sessionDesc"></span></p>
+            <h1>盯盘与计划</h1>
+            <p id="liveSessionStatus"><span class="badge" id="sessionBadge">获取交易时段…</span> <span id="sessionDesc"></span> · 图表与自选报价为模拟行情</p>
           </div>
           <div class="actions">
             <span class="chip-balance">模拟账户可用资金: <strong id="liveAccountCash">—</strong></span>
-            <button id="liveRefreshBtn">刷新行情</button>
+            <button id="liveRefreshBtn">刷新工作台</button>
           </div>
         </div>
 
@@ -312,7 +291,6 @@
           <button class="phase-btn active" id="phaseIntraBtn" data-phase="intra_day">⚡ 盘中监控 (09:30-15:00)</button>
           <button class="phase-btn" id="phasePreBtn" data-phase="pre_market">🌅 盘前准备 (09:00-09:30)</button>
           <button class="phase-btn" id="phasePostBtn" data-phase="post_market">🌙 盘后复盘 (15:00-24:00)</button>
-          <span class="phase-tip" id="phaseAutoTip">⏱ 当前按上海时段自动切换</span>
         </div>
 
         <!-- Pre-market Adaptive View -->
@@ -439,19 +417,6 @@
         </div>
         </div><!-- End #intraDayPane -->
 
-        <!-- Post-market Adaptive View -->
-        <div id="postMarketPane" hidden class="phase-pane">
-          <div class="card-head" style="margin-bottom:12px;">
-            <div>
-              <h3>🌙 收盘盈亏战报与复盘归因 (Reviewer Agent)</h3>
-              <small class="muted">对照当日交易计划执行率、持仓浮动盈亏，沉淀交易纪律与标的档案</small>
-            </div>
-            <button id="runPostMarketReviewBtn" class="primary sm-btn">📊 一键启动收盘复盘</button>
-          </div>
-          <div id="postMarketReportBox" class="post-market-box">
-            <div class="muted text-center" style="padding:30px;">点击上方按钮一键由 Reviewer Agent 运行收盘复盘</div>
-          </div>
-        </div>
       </section>
 
       <!-- PORTFOLIO & LEDGER -->
@@ -550,8 +515,8 @@
       <section id="backtest" hidden class="backtest-pane">
         <div class="heading">
           <div>
-            <h1>A 股组合回测引擎</h1>
-            <p>T+1 撮合机制、一字涨跌停拦截、停牌顺延与 100 股整手定仓校验</p>
+            <h1>组合回测</h1>
+            <p>使用内置模拟日线检验组合参数，结果按交易日展示。</p>
           </div>
           <div class="actions">
             <button id="runBacktestBtn" class="primary">运行组合回测</button>
@@ -652,29 +617,29 @@
       <section id="review" hidden class="review-pane">
         <div class="heading">
           <div>
-            <h1>复盘与交易日志</h1>
-            <p>闭环归因：策略信号 vs 交易计划 vs 实际成交，并由 AI 生成结构化复盘草稿</p>
+            <h1>交易复盘</h1>
+            <p id="reviewDay"></p>
           </div>
           <div class="actions">
             <button id="aiDraftReviewBtn" class="primary">生成 AI 复盘草稿</button>
-            <button id="saveJournalBtn">保存今日复盘</button>
+            <button id="saveJournalBtn" disabled>保存今日复盘</button>
           </div>
         </div>
 
         <div class="review-grid">
           <div class="review-col-left">
-            <h3>当日执行归因三联对照</h3>
+            <h3>当日执行记录</h3>
             <div class="attribution-cards" id="attrCardsContainer">
               <div class="attr-card">
-                <h4>1. 策略信号命中</h4>
+                <h4>当日在线筛选</h4>
                 <div id="attrSignalsList" class="attr-content">暂无当日信号</div>
               </div>
               <div class="attr-card">
-                <h4>2. 对应交易计划</h4>
+                <h4>关联交易计划</h4>
                 <div id="attrPlansList" class="attr-content">暂无交易计划</div>
               </div>
               <div class="attr-card">
-                <h4>3. 实际成交流水</h4>
+                <h4>成交流水</h4>
                 <div id="attrFillsList" class="attr-content">暂无实盘成交</div>
               </div>
             </div>
@@ -682,10 +647,13 @@
 
           <div class="review-col-right">
             <h3>复盘笔记与 AI 建议</h3>
-            <textarea id="journalContent" class="journal-editor" placeholder="在此记录今日复盘心得、市场情绪观察与执行纪律反思…" rows="12"></textarea>
+            <textarea id="journalContent" disabled aria-label="复盘笔记" class="journal-editor" placeholder="在此记录今日复盘心得、市场情绪观察与执行纪律反思…" rows="12"></textarea>
+            <button id="reloadJournalBtn" type="button" disabled>重新读取笔记</button>
+            <p id="journalStatus" role="status" class="muted"></p>
             <div id="aiEvidenceBox" class="ai-evidence-box" hidden>
-              <h4>AI 证据卡片</h4>
+              <h4>复盘草稿</h4>
               <div id="aiEvidenceList"></div>
+              <button id="appendReviewBtn" disabled>加入笔记</button>
             </div>
           </div>
         </div>
@@ -736,10 +704,11 @@
             <button id="paletteCloseBtn" class="palette-close">✕</button>
           </div>
           <div class="palette-shortcuts">
-            <button class="pal-shortcut" data-cmd="扫描今日放量突破标的">🔍 盘前选股 (Scanner)</button>
-            <button class="pal-shortcut" data-cmd="为 600519 起草买入计划">📝 起草计划 (Planner)</button>
-            <button class="pal-shortcut" data-cmd="今日收盘复盘与纪律归因">📊 收盘复盘 (Reviewer)</button>
-            <button class="pal-shortcut" data-cmd="核对当前交易纪律">🛡️ 纪律库体检</button>
+            <button class="pal-shortcut" data-cmd="扫描今日放量突破标的">盘前选股</button>
+            <button class="pal-shortcut" data-cmd="为 600519 起草买入计划">起草计划</button>
+            <button class="pal-shortcut" data-cmd="今日收盘复盘与纪律归因">收盘复盘</button>
+            <button class="pal-shortcut" id="paletteHarnessBtn" title="将输入内容带入研究助手">研究 Harness</button>
+            <button class="pal-shortcut" id="paletteRulesBtn">查看交易纪律</button>
           </div>
           <div id="paletteResultArea" class="palette-result" hidden>
             <div class="card-head">

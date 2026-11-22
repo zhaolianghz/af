@@ -171,6 +171,16 @@ fn test_paper_broker_integration() {
     let receipt = broker.submit_order(&req, &preview.confirm_token).unwrap();
     assert_eq!(receipt.symbol, "600519.SH");
     assert_eq!(receipt.qty, 1000);
+    let replay = broker.submit_order(&req, &preview.confirm_token).unwrap();
+    assert_eq!(replay.fill_id, receipt.fill_id);
+    assert_eq!(broker.ledger.list_fills(1, 10).unwrap().len(), 1);
+    let mut edited = req;
+    edited.price = 99.0;
+    assert!(
+        broker
+            .submit_order(&edited, &preview.confirm_token)
+            .is_err()
+    );
 }
 
 #[test]
@@ -477,12 +487,9 @@ fn test_multi_agent_orchestrator_and_palette() {
         .run_agent("reviewer", &json!({"account_id": 1}))
         .unwrap();
     assert_eq!(rev_res["status"], "success");
-    assert!(
-        rev_res["report"]["discipline_adherence_rate"]
-            .as_f64()
-            .unwrap()
-            > 0.8
-    );
+    assert_eq!(rev_res["report"]["fill_count"], 0);
+    assert!(rev_res["report"]["discipline_adherence_rate"].is_null());
+    assert_eq!(rev_res["report"]["proposed_rules"], json!([]));
 
     // Test Command Palette (Cmd+K)
     let pal_res = orch.command_palette("为贵州茅台起草买入计划").unwrap();
@@ -533,4 +540,48 @@ fn test_alert_engine_watcher_integration() {
     let card = card_opt.as_ref().unwrap();
     assert_eq!(card.trigger_price, 99.5);
     assert!(!card.evidence_ids.is_empty());
+}
+
+#[test]
+fn daily_review_uses_shanghai_dates_and_preserves_concurrent_note_edits() {
+    let dir = tempdir().unwrap();
+    let wb = WorkbenchDb::open(dir.path()).unwrap();
+    let ledger = LedgerService::new(&wb.conn);
+    for time in [
+        "2026-11-21T15:59:00Z",
+        "2026-11-21T16:01:00Z",
+        "2026-11-22 09:30:00",
+    ] {
+        ledger
+            .record_fill(
+                1,
+                "600519.SH",
+                "BUY",
+                100,
+                20.,
+                Some(time),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let day = "2026-11-22";
+    let review = crate::trade::review::DayExecution::load(&wb.conn, 1, day.into()).unwrap();
+    assert_eq!(review.fills.len(), 2);
+    assert_eq!(review.linked_count, 0);
+    let second = WorkbenchDb::open(dir.path()).unwrap();
+    wb.save_daily_note(1, day, "第一版", "").unwrap();
+    second.save_daily_note(1, day, "第二版", "第一版").unwrap();
+    assert!(wb.save_daily_note(1, day, "过期草稿", "第一版").is_err());
+    wb.save_daily_note(1, day, "第二版", "第一版").unwrap();
+    assert_eq!(wb.daily_note(1, day).unwrap(), "第二版");
+    assert!(wb.daily_note(1, "2026-11-21").unwrap().is_empty());
+    assert_eq!(
+        wb.conn
+            .query_row("SELECT count(*) FROM trade_journals", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }

@@ -2,7 +2,7 @@
 // The shared desktop harness dispatches --state and --lab to the network-denied Rust binary.
 const assert = require("node:assert/strict");
 const { expect } = require("@playwright/test");
-const { run } = require("./desktop_ui.cjs");
+const { run, openPage } = require("./desktop_ui.cjs");
 
 const symbols = ["600101.SH", "600102.SH", "600103.SH", "600104.SH"];
 const [miss, halt, removed, gap] = symbols;
@@ -41,12 +41,13 @@ async function readText(locator) {
 }
 
 async function exercise(page, lab) {
+  await openPage(page, "desk");
   const { days, valid, invalid, sourceLine } = fixture();
   const loc = (id) => page.locator("#" + id);
   const press = (id) => loc(id).click();
   const stock = (code) => loc("stocks").getByRole("row").filter({ has: page.getByRole("button", { name: code, exact: true }) });
   const selectDate = async (day, coverage) => {
-    await press("strategyTab");
+    await openPage(page, "strategy");
     await loc("rangeStart").fill(day);
     await loc("rangeEnd").fill(day);
     await loc("coverage").selectOption(coverage);
@@ -82,7 +83,7 @@ async function exercise(page, lab) {
   await expect.poll(() => readText(loc("verdict"))).toBe("入选");
   await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(3);
   const initial = await lab("data.state");
-  await press("libraryTab");
+  await openPage(page, "library");
   await inspect(invalid);
   await press("previewCsv");
   await expect.poll(() => readText(loc("importPreview"))).toContain("缺少必需列的映射");
@@ -127,7 +128,7 @@ async function exercise(page, lab) {
   await expect.poll(() => readText(loc("winners"))).toBe("4");
   const original = (await lab("engine.list", { source: "import", date: previous })).runs[0];
   assert.equal(original.status, "success");
-  await press("libraryTab");
+  await openPage(page, "library");
   await loc("poolMembers").fill([miss, halt, gap].join(", "));
   await press("poolSave");
   await expect.poll(() => readText(loc("poolChoice").locator("option:checked"))).toContain("v2");
@@ -175,11 +176,12 @@ async function exercise(page, lab) {
   const snapshot = await lab("engine.artifact", { id: original.id, node: "replay" });
   assert.deepEqual(snapshot.symbols, symbols);
   await page.reload();
+  await openPage(page, "desk");
   await expect.poll(() => readText(loc("status"))).toContain("任务 #" + original.id);
   await expect.poll(() => readText(loc("chartDate"))).toBe(previous);
   await expect.poll(() => readText(loc("chartName"))).toContain(removed);
   await expect.poll(() => loc("stocks").getByRole("row").count()).toBe(4);
-  await press("strategyTab");
+  await openPage(page, "strategy");
   await loc("strategyTemplate").selectOption("volume-20-v1");
   await press("createTemplateDraft");
   await expect.poll(() => loc("paramM").inputValue()).toBe("20");

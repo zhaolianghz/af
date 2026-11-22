@@ -118,6 +118,8 @@ impl WorkbenchDb {
                 source_run_id INTEGER
             );
 
+            CREATE INDEX IF NOT EXISTS fills_by_reference ON trades_fills(account_id, broker_ref);
+
             CREATE TABLE IF NOT EXISTS position_snapshots (
                 account_id INTEGER NOT NULL,
                 day TEXT NOT NULL,
@@ -277,6 +279,22 @@ impl WorkbenchDb {
             );",
         )?;
 
+        if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            if tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == 0 {
+                tx.execute_batch(
+                    "ALTER TABLE trade_journals ADD COLUMN account_id INTEGER REFERENCES accounts(id);
+                     CREATE UNIQUE INDEX daily_journal ON trade_journals(account_id, day)
+                        WHERE symbol='' AND plan_id IS NULL AND fill_id IS NULL;
+                     PRAGMA user_version=1;"
+                )?;
+            }
+            tx.commit()?;
+        }
+
         // Ensure default account exists
         let account_count: i64 =
             conn.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?;
@@ -432,6 +450,46 @@ impl WorkbenchDb {
             }
         }
 
+        Ok(())
+    }
+
+    pub fn daily_note(&self, account: i64, day: &str) -> Result<String> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT content_md FROM trade_journals WHERE account_id=?1 AND day=?2
+             AND symbol='' AND plan_id IS NULL AND fill_id IS NULL",
+                params![account, day],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    pub fn save_daily_note(
+        &self,
+        account: i64,
+        day: &str,
+        content: &str,
+        previous: &str,
+    ) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        let current = self.daily_note(account, day)?;
+        anyhow::ensure!(
+            current == previous || current == content,
+            "笔记已被其他窗口更新，请重新载入后再保存"
+        );
+        tx.execute(
+            "INSERT INTO trade_journals(account_id, day, symbol, content_md, created_at)
+             VALUES (?1, ?2, '', ?3, ?4)
+             ON CONFLICT(account_id, day) WHERE symbol='' AND plan_id IS NULL AND fill_id IS NULL
+             DO UPDATE SET content_md=excluded.content_md",
+            params![account, day, content, Utc::now().to_rfc3339()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

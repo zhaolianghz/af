@@ -155,7 +155,7 @@ fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
     )
 }
 
-fn gui(offline: bool) -> Result<()> {
+fn gui(offline: bool, start_page: &str) -> Result<()> {
     let dir = store::home()?;
     let _ = storage::init_databases(&dir);
 
@@ -178,7 +178,7 @@ fn gui(offline: bool) -> Result<()> {
     // Legacy request channel
     let (legacy_sender, legacy_receiver) = mpsc::channel::<Request>();
     // Unified RPC request channel
-    let (rpc_sender, rpc_receiver) = std::sync::mpsc::channel::<ipc::RpcRequest>();
+    let (rpc_sender, mut rpc_receiver) = tokio::sync::mpsc::unbounded_channel::<ipc::RpcRequest>();
 
     let legacy_dir = dir.clone();
     let legacy_proxy = proxy.clone();
@@ -202,11 +202,14 @@ fn gui(offline: bool) -> Result<()> {
     let rpc_dir = dir.clone();
     let rpc_proxy = proxy.clone();
     rt.spawn(async move {
-        while let Ok(req) = rpc_receiver.recv() {
+        while let Some(req) = rpc_receiver.recv().await {
+            let id = req.id;
             let d_clone = rpc_dir.clone();
             let res = tokio::task::spawn_blocking(move || ipc::RpcRouter::handle(&d_clone, req))
                 .await
-                .unwrap_or_else(|e| ipc::RpcResponse::failure(0, "INTERNAL_ERROR", &e.to_string()));
+                .unwrap_or_else(|e| {
+                    ipc::RpcResponse::failure(id, "INTERNAL_ERROR", &e.to_string())
+                });
             let _ = rpc_proxy.send_event(json!({
                 "__rpc": true,
                 "res": serde_json::to_value(&res).unwrap_or(Value::Null)
@@ -237,6 +240,10 @@ fn gui(offline: bool) -> Result<()> {
     let web = WebViewBuilder::new()
         .with_html(
             include_str!("index.html")
+                .replace(
+                    r#"data-start-page="liveDesk""#,
+                    &format!(r#"data-start-page="{start_page}""#),
+                )
                 .replace("<!-- RESEARCH -->", include_str!("research.html"))
                 .replace("<!-- STUDIO -->", include_str!("studio.html"))
                 .replace("/* RESEARCH_CSS */", include_str!("research.css"))
@@ -317,8 +324,9 @@ fn gui(offline: bool) -> Result<()> {
 
 fn main() -> Result<()> {
     match std::env::args().nth(1).as_deref() {
-        None => gui(false),
-        Some("--offline") => gui(true),
+        None => gui(false, "liveDesk"),
+        Some("--harness") => gui(false, "assistant"),
+        Some("--offline") => gui(true, "desk"),
         Some("--lab") => {
             let request: Value = serde_json::from_reader(std::io::stdin().lock())
                 .context("请在标准输入提供 JSON 研究指令")?;
@@ -336,10 +344,24 @@ fn main() -> Result<()> {
         Some("--rpc") => {
             let request: ipc::RpcRequest = serde_json::from_reader(std::io::stdin().lock())
                 .context("请在标准输入提供 JSON RPC 指令")?;
-            let reply = ipc::RpcRouter::handle(&store::home()?, request);
+            let dir = store::home()?;
+            let op = if request.op.starts_with("lab.") {
+                request.payload["op"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            } else {
+                request.op.clone()
+            };
+            let mut reply = ipc::RpcRouter::handle(&dir, request);
+            if let Some(data) = &reply.data
+                && let Err(error) = lab::wait_for_run(&dir, Some(&op), data)
+            {
+                reply = ipc::RpcResponse::failure(reply.id, "RPC_ERROR", &format!("{error:#}"));
+            }
             println!("{}", serde_json::to_string(&reply)?);
             Ok(())
         }
-        _ => bail!("用法：af-desktop [--offline | --tick | --state | --lab | --rpc]"),
+        _ => bail!("用法：af-desktop [--harness | --offline | --tick | --state | --lab | --rpc]"),
     }
 }

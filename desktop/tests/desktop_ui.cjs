@@ -40,7 +40,9 @@ function desktopHTML() {
   const bridge = [
     "<script>",
     "window.ipc = { postMessage(raw) {",
-    "  nativeIPC(JSON.parse(raw)).then(window.receive, error => window.receive({error: error.message}));",
+    "  const request = JSON.parse(raw);",
+    "  if (request.op) nativeIPC(request).then(window.__af_rpc_reply, e => window.__af_rpc_reply({ id: request.id, ok: false, error: { message: e.message } }));",
+    "  else nativeIPC(request).then(window.receive, e => window.receive({ action: request.action, error: e.message }));",
     "} };",
     "</script>",
   ].join("\n");
@@ -85,9 +87,8 @@ async function run(check) {
     page.setDefaultTimeout(20000);
     await page.exposeFunction("nativeIPC", async (request) => {
       if (request.action === "state") return { action: "state", view: await native(binary, profile, "--state") };
-      assert.equal(request.action, "lab", "Unexpected native IPC action");
-      try { return { action: "lab", id: request.id, payload: await native(binary, profile, "--lab", request.body) }; }
-      catch (error) { return { action: "lab", id: request.id, error: error.message }; }
+      assert.ok(request.op, "Unexpected native IPC action " + request.action);
+      return native(binary, profile, "--rpc", request);
     });
     const file = path.join(scratch, "desktop.html");
     fs.writeFileSync(file, desktopHTML());
@@ -111,4 +112,14 @@ async function run(check) {
   }
 }
 
-module.exports = { run };
+async function openPage(page, name) {
+  const tab = page.locator("#" + name + "Tab");
+  if (!await tab.isVisible()) {
+    const home = await tab.getAttribute("data-home");
+    await page.locator('#workspaceNav button[data-home="' + home + '"]').click();
+  }
+  if (!await page.locator("#" + name).isVisible()) await tab.click();
+  await page.locator("#" + name).waitFor({ state: "visible" });
+}
+
+module.exports = { run, openPage };

@@ -30,7 +30,43 @@ impl RpcRouter {
     }
 
     fn dispatch(dir: &Path, op: &str, payload: &Value) -> Result<Value> {
+        if op.starts_with("lab.") {
+            // Older clients wrap a full --lab request inside the RPC payload.
+            return lab::call(dir, payload);
+        }
+        if matches!(
+            op.split('.').next(),
+            Some("data" | "file" | "chat" | "desk" | "engine" | "flow" | "schedule" | "skill")
+        ) {
+            return lab::dispatch(dir, op, payload);
+        }
         let wb = WorkbenchDb::open(dir)?;
+
+        if matches!(op, "trade.review.day" | "trade.review.save") {
+            let account = payload["account_id"].as_i64().unwrap_or(1);
+            let day = match payload.get("day") {
+                Some(value) => chrono::NaiveDate::parse_from_str(
+                    value.as_str().context("复盘日期无效")?,
+                    "%Y-%m-%d",
+                )?,
+                None => Utc::now()
+                    .with_timezone(&crate::model::shanghai())
+                    .date_naive(),
+            }
+            .to_string();
+            if op == "trade.review.save" {
+                wb.save_daily_note(
+                    account,
+                    &day,
+                    payload["content"].as_str().context("缺少笔记内容")?,
+                    payload["previous"].as_str().context("缺少笔记原文")?,
+                )?;
+                return Ok(json!({"day": day}));
+            }
+            let content = wb.daily_note(account, &day)?;
+            let execution = crate::trade::review::DayExecution::load(&wb.conn, account, day)?;
+            return Ok(json!({"execution": execution, "content": content}));
+        }
 
         // 1. Trade Watchlist Domain
         if op.starts_with("trade.watchlist.") {
@@ -97,7 +133,13 @@ impl RpcRouter {
                     return Ok(json!({"id": id, "status": st}));
                 }
                 "trade.plan.calculate_position" => {
-                    let total_assets = payload["total_assets"].as_f64().unwrap_or(1000000.0);
+                    let total_assets = if let Some(id) = payload["account_id"].as_i64() {
+                        LedgerService::new(&wb.conn)
+                            .get_account_summary(id)?
+                            .total_asset
+                    } else {
+                        payload["total_assets"].as_f64().unwrap_or(1000000.0)
+                    };
                     let max_risk = payload["max_risk_amt"].as_f64().unwrap_or(10000.0);
                     let entry_price = payload["entry_price"].as_f64().context("缺少买入价格")?;
                     let stop_loss = payload["stop_loss"].as_f64().context("缺少止损价格")?;
@@ -231,8 +273,16 @@ impl RpcRouter {
 
         // 6. Backtest Domain
         if op == "backtest.run" {
-            let config: BacktestConfig =
-                serde_json::from_value(payload["config"].clone()).unwrap_or_default();
+            let config: BacktestConfig = match payload.get("config") {
+                Some(value) => serde_json::from_value(value.clone()).context("回测参数无效")?,
+                None => BacktestConfig::default(),
+            };
+            anyhow::ensure!(
+                config.initial_cash.is_finite()
+                    && config.initial_cash > 0.0
+                    && config.max_positions > 0,
+                "初始资金和最大持仓数必须大于零"
+            );
             let symbols: Vec<String> = serde_json::from_value(payload["symbols"].clone())
                 .unwrap_or_else(|_| vec!["600519.SH".into(), "000001.SZ".into()]);
 
@@ -393,18 +443,6 @@ impl RpcRouter {
                 }
                 _ => bail!("未支持的记忆操作: {}", op),
             }
-        }
-
-        // 9. Research Lab Domain
-        if op.starts_with("lab.")
-            || op.starts_with("data.")
-            || op.starts_with("engine.")
-            || op.starts_with("skill.")
-            || op.starts_with("flow.")
-            || op.starts_with("desk.")
-        {
-            let res = lab::call(dir, payload)?;
-            return Ok(res);
         }
 
         bail!("未支持的操作: {}", op)

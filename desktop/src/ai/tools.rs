@@ -269,43 +269,22 @@ impl<'a> ToolRegistry<'a> {
     }
 
     fn tool_account_summary(&self, account_id: i64) -> Result<Value> {
-        let (cash, init_cash): (f64, f64) = self
-            .conn
-            .query_row(
-                "SELECT cash, initial_cash FROM accounts WHERE id = ?1",
-                rusqlite::params![account_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .unwrap_or((1_000_000.0, 1_000_000.0));
-
-        let svc = crate::trade::LedgerService::new(self.conn);
-        let positions = svc.get_positions(account_id).unwrap_or_default();
-        let mkt_val: f64 = positions
-            .iter()
-            .map(|p| p.total_qty as f64 * p.avg_cost)
-            .sum();
-        let total_assets = cash + mkt_val;
-        let total_pnl = total_assets - init_cash;
-        let pnl_pct = if init_cash > 0.0 {
-            (total_pnl / init_cash) * 100.0
-        } else {
-            0.0
-        };
-
+        let summary =
+            crate::trade::LedgerService::new(self.conn).get_account_summary(account_id)?;
         Ok(json!({
-            "account_id": account_id,
-            "cash": cash,
-            "market_value": mkt_val,
-            "total_assets": total_assets,
-            "total_pnl": total_pnl,
-            "pnl_pct": pnl_pct,
-            "position_count": positions.len()
+            "account_id": summary.account.id,
+            "cash": summary.account.cash,
+            "market_value": summary.market_val,
+            "total_assets": summary.total_asset,
+            "total_pnl": summary.total_pnl,
+            "pnl_pct": summary.total_pnl_ratio * 100.0,
+            "position_count": summary.positions.len()
         }))
     }
 
     fn tool_position(&self, account_id: i64, symbol: &str) -> Result<Value> {
         let svc = crate::trade::LedgerService::new(self.conn);
-        let positions = svc.get_positions(account_id).unwrap_or_default();
+        let positions = svc.get_positions(account_id)?;
         let pos = positions.into_iter().find(|p| p.symbol == symbol);
 
         match pos {
@@ -314,7 +293,7 @@ impl<'a> ToolRegistry<'a> {
                 "total_qty": p.total_qty,
                 "sellable_qty": p.sellable_qty,
                 "avg_cost": p.avg_cost,
-                "pnl_pct": 0.0
+                "pnl_pct": p.pnl_ratio * 100.0
             })),
             None => Ok(json!({
                 "symbol": symbol,
@@ -327,40 +306,10 @@ impl<'a> ToolRegistry<'a> {
     }
 
     fn tool_active_plans(&self, symbol: Option<&str>) -> Result<Vec<Value>> {
-        let sql = match symbol {
-            Some(_) => {
-                "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, planned_qty, max_risk_amt, status, thesis FROM trade_plans WHERE status = 'active' AND symbol = ?1"
-            }
-            None => {
-                "SELECT id, account_id, symbol, side, entry_low, entry_high, stop_loss, planned_qty, max_risk_amt, status, thesis FROM trade_plans WHERE status = 'active'"
-            }
-        };
-        let mut stmt = self.conn.prepare(sql)?;
-        let mapper = |r: &rusqlite::Row| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "account_id": r.get::<_, i64>(1)?,
-                "symbol": r.get::<_, String>(2)?,
-                "side": r.get::<_, String>(3)?,
-                "entry_low": r.get::<_, f64>(4)?,
-                "entry_high": r.get::<_, f64>(5)?,
-                "stop_loss": r.get::<_, f64>(6)?,
-                "planned_qty": r.get::<_, i64>(7)?,
-                "max_risk_amt": r.get::<_, f64>(8)?,
-                "status": r.get::<_, String>(9)?,
-                "thesis": r.get::<_, Option<String>>(10)?
-            }))
-        };
-        let mut list = Vec::new();
-        if let Some(sym) = symbol {
-            for item in stmt.query_map(rusqlite::params![sym], mapper)? {
-                list.push(item?);
-            }
-        } else {
-            for item in stmt.query_map([], mapper)? {
-                list.push(item?);
-            }
-        }
-        Ok(list)
+        crate::trade::PlanService::new(self.conn)
+            .list_plans_filtered(None, Some("active"), symbol)?
+            .into_iter()
+            .map(|plan| Ok(serde_json::to_value(plan)?))
+            .collect()
     }
 }

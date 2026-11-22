@@ -142,15 +142,29 @@ impl<'a> AgentOrchestrator<'a> {
         } else if t.contains("扫描") || t.contains("选股") || t.contains("突破") {
             self.run_agent("scanner", &json!({"query": t}))
         } else if t.contains("计划") || t.contains("买入") || t.contains("止损") {
-            let symbol = if t.contains("600519") || t.contains("茅台") {
-                "600519"
-            } else if t.contains("000001") || t.contains("平安") {
-                "000001"
-            } else if t.contains("000858") || t.contains("五粮液") {
-                "000858"
-            } else {
-                "600519"
-            };
+            let code = t
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+                .find(|word| {
+                    let (digits, suffix) = word.split_once('.').unwrap_or((word, ""));
+                    digits.len() == 6
+                        && digits.bytes().all(|b| b.is_ascii_digit())
+                        && matches!(
+                            suffix.to_ascii_uppercase().as_str(),
+                            "" | "SH" | "SZ" | "BJ"
+                        )
+                });
+            let symbol = code
+                .or_else(|| {
+                    [
+                        ("茅台", "600519"),
+                        ("平安银行", "000001"),
+                        ("五粮液", "000858"),
+                    ]
+                    .into_iter()
+                    .find(|(name, _)| t.contains(name))
+                    .map(|(_, sym)| sym)
+                })
+                .context("请填写目标股票代码，例如 600519.SH")?;
             self.run_agent("planner", &json!({"symbol": symbol, "account_id": 1}))
         } else {
             // General query -> fallback to planner or scanner

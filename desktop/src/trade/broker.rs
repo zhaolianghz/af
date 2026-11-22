@@ -4,6 +4,7 @@ use super::{
 };
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrderRequest {
@@ -14,6 +15,15 @@ pub struct OrderRequest {
     pub qty: i64,
     pub plan_id: Option<i64>,
     pub source_run_id: Option<i64>,
+}
+
+impl OrderRequest {
+    fn preview_prefix(&self) -> Result<String> {
+        Ok(format!(
+            "paper2:{:x}:",
+            Sha256::digest(serde_json::to_vec(self)?)
+        ))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,14 +108,11 @@ impl<'a> BrokerAdapter for PaperBroker<'a> {
             false,
         );
 
-        let token = format!(
-            "paper_{}_{}_{}_{}_{}",
-            req.account_id,
-            req.symbol,
-            req.side,
-            req.qty,
-            chrono::Utc::now().timestamp_millis()
-        );
+        let nonce: String = self
+            .ledger
+            .conn
+            .query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))?;
+        let token = req.preview_prefix()? + &nonce;
 
         Ok(OrderPreview {
             symbol: req.symbol.clone(),
@@ -123,24 +130,44 @@ impl<'a> BrokerAdapter for PaperBroker<'a> {
         })
     }
 
-    fn submit_order(&self, req: &OrderRequest, _confirm_token: &str) -> Result<OrderReceipt> {
-        let preview = self.preview_order(req)?;
-        if !preview.risk_check.passed {
-            bail!("风控检查未通过: {}", preview.risk_check.errors.join("; "));
-        }
-
-        let broker_ref = format!("paper_sim_{}", chrono::Utc::now().timestamp_millis());
-        let fill = self.ledger.record_fill(
-            req.account_id,
-            &req.symbol,
-            &req.side,
-            req.qty,
-            req.price,
-            None,
-            Some(&broker_ref),
-            req.plan_id,
-            req.source_run_id,
+    fn submit_order(&self, req: &OrderRequest, confirm_token: &str) -> Result<OrderReceipt> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            self.ledger.conn,
+            rusqlite::TransactionBehavior::Immediate,
         )?;
+        let reference = if confirm_token.starts_with("paper2:") {
+            anyhow::ensure!(
+                confirm_token.starts_with(&req.preview_prefix()?),
+                "委托已变更，请重新预览"
+            );
+            confirm_token.to_owned()
+        } else {
+            // Older RPC clients send manual confirmation without a per-order token.
+            format!(
+                "paper_sim_{}",
+                tx.query_row("SELECT hex(randomblob(16))", [], |r| r.get::<_, String>(0))?
+            )
+        };
+        let fill = if let Some(prior) = self.ledger.fill_by_reference(req.account_id, &reference)? {
+            prior
+        } else {
+            let preview = self.preview_order(req)?;
+            if !preview.risk_check.passed {
+                bail!("风控检查未通过: {}", preview.risk_check.errors.join("; "));
+            }
+            self.ledger.insert_fill(
+                req.account_id,
+                &req.symbol,
+                &req.side,
+                req.qty,
+                req.price,
+                None,
+                Some(&reference),
+                req.plan_id,
+                req.source_run_id,
+            )?
+        };
+        tx.commit()?;
 
         Ok(OrderReceipt {
             fill_id: fill.id,
@@ -150,7 +177,7 @@ impl<'a> BrokerAdapter for PaperBroker<'a> {
             qty: fill.qty,
             total_fee: fill.fee_commission + fill.fee_stamp + fill.fee_transfer,
             trade_time: fill.trade_time,
-            broker_ref,
+            broker_ref: reference,
         })
     }
 }
