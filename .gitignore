@@ -39,11 +39,15 @@ lerna-debug.log*
 
 # Environment files (NEVER commit real secrets)
 .env
-.env.local
-.env.development
-.env.production
-.env.*.local
+.env.*
 !.env.example
+*.p8
+*.p12
+*.pfx
+*.pem
+*.key
+credentials.json
+secrets.json
 
 # --- Project specific ---
 # Runtime data
@@ -55,6 +59,18 @@ data/
 *.sqlite
 *.sqlite3
 *.db
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+*.afbak
+
+# Personal broker imports and exports (including uppercase file extensions)
+*.[cC][sS][vV]
+*.[cC][sS][vV].gz
+*.[tT][sS][vV]
+*.[xX][lL][sS]
+*.[xX][lL][sS][xXmM]
+/.private/
 
 # Build outputs
 /dist/
