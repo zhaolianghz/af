@@ -504,10 +504,16 @@ impl<'a> ToolRegistry<'a> {
                     .context("缺少股票代码")?;
                 let quotes =
                     QuoteHub::watchlist_quotes_with_ratio(self.mkt_conn, &[symbol.to_owned()])?;
-                let quote = quotes
+                let mut quote = quotes
                     .into_iter()
                     .next()
                     .with_context(|| format!("{symbol} 暂无可用行情快照"))?;
+                if !quote["close_prev"]
+                    .as_f64()
+                    .is_some_and(|value| value > 0.0)
+                {
+                    quote["pct_chg"] = Value::Null;
+                }
                 let price = quote["last"]
                     .as_f64()
                     .filter(|p| p.is_finite() && *p > 0.0)

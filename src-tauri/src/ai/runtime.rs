@@ -936,7 +936,10 @@ impl<'a> AgentRuntime<'a> {
         ];
 
         let mut thesis = format!(
-            "基于 ATR(14)={:.2} 定宽止损（20日支撑 {:.2}），按资金 {:.1}% 风险定仓 {} 股，盈亏比 {:.2}R。",
+            "日线截至 {}，基于 ATR(14)={:.2} 定宽止损（20日支撑 {:.2}），按资金 {:.1}% 风险定仓 {} 股，盈亏比 {:.2}R。",
+            levels.data["price_as_of"]
+                .as_str()
+                .context("缺少行情日期")?,
             atr,
             levels.data["support"].as_f64().unwrap_or(stop_loss),
             (risk_amt / total_assets) * 100.0,

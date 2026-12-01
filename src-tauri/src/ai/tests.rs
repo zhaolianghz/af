@@ -13,6 +13,19 @@ fn no_quotes_cannot_generate_evidence_or_a_trade_plan() {
     assert!(tools.call_tool("market.levels", &request).is_err());
     let mut rt = AgentRuntime::new(&wb.conn, &mkt.conn, dir.path(), LlmConfig::default());
     assert!(rt.run_planner("600519.SH", 1, None).is_err());
+    mkt.conn
+        .execute(
+            "INSERT INTO bars_1d (symbol,day,open,high,low,close,volume,turnover)
+         VALUES ('600519.SH','2025-01-02',12,13,11,12,100,1)",
+            [],
+        )
+        .unwrap();
+    let first_bar = tools.call_tool("market.snapshot", &request).unwrap();
+    assert_eq!(first_bar.data["last"], 12.0);
+    assert!(first_bar.data["pct_chg"].is_null());
+    assert!(first_bar.data["volume_ratio"].is_null());
+    assert!(first_bar.summary.contains("2025-01-02"));
+    assert!(!first_bar.summary.contains("涨跌幅"));
 }
 
 #[test]
