@@ -318,6 +318,7 @@ pub async fn desk_bootstrap(
             },
             "macro_indices": macro_indices,
             "sectors": sectors,
+            "sector_snapshot": crate::market::sector::momentum::cached(&mkt.conn).ok().flatten(),
             "rumors": rumors,
             "offline_demo_mode": offline_demo_mode,
             "preferences": preferences,
@@ -378,6 +379,21 @@ pub async fn desk_chart(
     })
     .await
     .map_err(|e| format!("K线加载异常: {e}"))?
+}
+
+#[tauri::command]
+pub async fn desk_sector_momentum(state: State<'_, AppState>) -> Result<Value, String> {
+    spawn_blocking_db(&state, |dir| {
+        let market = MarketDb::open(dir).map_err(err_str)?;
+        match crate::market::sector::momentum::refresh(&market.conn) {
+            Ok(snapshot) => Ok(json!({ "snapshot": snapshot })),
+            Err(error) => Ok(json!({
+                "snapshot": crate::market::sector::momentum::cached(&market.conn).map_err(err_str)?,
+                "error": format!("{error:#}"),
+            })),
+        }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1583,8 +1599,11 @@ pub fn settings_save_risk(state: State<'_, AppState>, config: RiskConfig) -> Res
 #[tauri::command]
 pub fn settings_save_market_source(
     state: State<'_, AppState>,
-    config: Config,
+    config: Option<Config>,
     key: Option<String>,
+    source_id: Option<i64>,
+    enabled: Option<bool>,
+    make_primary: Option<bool>,
 ) -> Result<Value, String> {
     ensure_not_restoring(&state.restore_paused)?;
     let _guard = state
@@ -1592,10 +1611,18 @@ pub fn settings_save_market_source(
         .read()
         .map_err(|_| "数据库读写锁状态异常，请重启应用".to_string())?;
     let store = Store::open(&state.data_dir).map_err(err_str)?;
-    store
-        .save(config, key.as_deref().unwrap_or(""))
+    let id = store
+        .save_source(
+            source_id,
+            config,
+            key.as_deref().unwrap_or(""),
+            enabled.unwrap_or(true),
+            make_primary.unwrap_or(true),
+        )
         .map_err(err_str)?;
-    store.view().map_err(err_str)
+    let mut view = store.view().map_err(err_str)?;
+    view["savedSourceId"] = json!(id);
+    Ok(view)
 }
 
 #[tauri::command]
@@ -1605,11 +1632,10 @@ pub async fn settings_test_market_source(
 ) -> Result<Value, String> {
     spawn_blocking_db(&state, move |dir| {
         let store = Store::open(dir).map_err(err_str)?;
-        let cfg = store
-            .checked_config(config.as_ref())
-            .map_err(err_str)?
-            .context("请先保存行情源")
-            .map_err(err_str)?;
+        let cfg = match config {
+            Some(expected) => store.checked_source(expected).map_err(err_str)?,
+            None => store.config().map_err(err_str)?.context("请先保存行情源").map_err(err_str)?,
+        };
         let src = Source::new_at(&cfg, dir).map_err(err_str)?;
 
         if cfg.symbols.is_empty() {
@@ -1724,13 +1750,8 @@ pub async fn settings_mcp_action(
             return crate::source::official_public_catalog().map_err(err_str);
         }
         let store = Store::open(dir).map_err(err_str)?;
-        let expected = config
-            .as_ref()
-            .ok_or_else(|| "请重新载入已保存的 MCP 行情设置".to_string())?;
-        let cfg = store
-            .checked_config(Some(expected))
-            .map_err(err_str)?
-            .ok_or_else(|| "请先保存 MCP 行情源".to_string())?;
+        let expected = config.ok_or_else(|| "请重新载入已保存的 MCP 行情设置".to_string())?;
+        let cfg = store.checked_source(expected).map_err(err_str)?;
         if !cfg.kind.is_mcp() {
             return Err("已保存的行情源未使用 MCP".into());
         }

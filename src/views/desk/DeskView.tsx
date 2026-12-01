@@ -303,7 +303,7 @@ function ChartPanel() {
     clearCompareSymbols,
     clearActiveChart,
   } = useMarketStore();
-  const { watchlistItems, plans, alerts, activeEntity, savePlan } = useTradeStore();
+  const { watchlistItems, plans, alerts, activeEntity, activeAccountId, savePlan } = useTradeStore();
   const { skills } = useHarnessStore();
 
   const [bottomTab, setBottomTab] = useState<"plans" | "entity" | "alerts">("plans");
@@ -364,8 +364,10 @@ function ChartPanel() {
   );
 
   const symbolPlans = useMemo(
-    () => plans.filter((p) => p.symbol === activeSymbol && p.status !== "invalidated"),
-    [plans, activeSymbol],
+    () => plans.filter((p) =>
+      p.account_id === activeAccountId && p.symbol === activeSymbol && p.status === "active"
+    ),
+    [plans, activeAccountId, activeSymbol],
   );
 
   const overlays = useMemo<OverlayLine[]>(() => {
@@ -920,6 +922,63 @@ const DOCKVIEW_COMPONENTS = {
   right: RightPanel,
 };
 
+function LiveSectorMomentum() {
+  const { sectorSnapshot: snapshot, sectorLoading, sectorError, refreshSectorMomentum, sessionActive, selectSymbol } = useMarketStore();
+  useEffect(() => {
+    void refreshSectorMomentum();
+    if (!sessionActive) return;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshSectorMomentum();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [refreshSectorMomentum, sessionActive]);
+
+  return (
+    <section aria-label="新浪大类行业榜" aria-busy={sectorLoading}>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+        <span>
+          新浪财经 · 行业平均涨跌幅
+          {snapshot && ` · 截至 ${snapshot.as_of.slice(0, 19).replace("T", " ")}（北京时间） · 覆盖 ${snapshot.covered}/${snapshot.total} 个行业`}
+        </span>
+        <button type="button" disabled={sectorLoading} onClick={() => void refreshSectorMomentum()}
+          className="rounded border border-slate-700 px-2 py-0.5 hover:text-amber-300 disabled:opacity-50">
+          {sectorLoading ? "刷新中…" : "刷新排行"}
+        </button>
+      </div>
+      {sectorError && <p role="status" className="mb-2 text-[11px] text-amber-300">
+        {snapshot ? "刷新失败，显示上次行情" : "暂未取得行业行情"} · {sectorError}
+      </p>}
+      {!snapshot && !sectorError && <p className="text-[11px] text-slate-400">正在读取行业行情…</p>}
+      {snapshot && <>
+        <p className="mb-2 text-[10px] text-slate-400">按新浪大类行业当日平均涨跌幅取领涨、领跌各前三。近 5 日为行业日涨跌幅复合收益。</p>
+        {snapshot.rows.length === 0 && <p className="text-[11px] text-slate-400">本期有报价的行业全部持平。</p>}
+        <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+          {snapshot.rows.map((row) => {
+            const gain = row.change_pct > 0;
+            const leader = row.members?.leader;
+            return (
+              <article key={row.code} className="rounded border border-slate-800 bg-[#0b0e14] p-2 text-[11px]">
+                <div className="flex justify-between gap-2 font-semibold">
+                  <span>{row.name}</span>
+                  <span className={gain ? "text-red-400" : "text-emerald-400"}>{gain ? "领涨" : "领跌"} {formatPct(row.change_pct)}</span>
+                </div>
+                <p className="mt-1 text-slate-300">近 5 日 {formatPct(row.five_day_pct)}</p>
+                <p className="mt-1 text-slate-400">{row.members
+                  ? `上涨 ${row.members.advancers} · 下跌 ${row.members.decliners} · 有效成交 ${row.members.traded}/${row.members.listed} 家`
+                  : "成分股明细暂缺"}</p>
+                {leader && <button type="button" onClick={() => void selectSymbol(leader.symbol)}
+                  className="mt-1.5 rounded bg-slate-800 px-2 py-0.5 text-sky-300 hover:bg-slate-700">
+                  {gain ? "领涨股" : "领跌股"} {leader.name}（{leader.symbol}） {formatPct(leader.change_pct)}
+                </button>}
+              </article>
+            );
+          })}
+        </div>
+      </>}
+    </section>
+  );
+}
+
 interface DeskViewProps {
   onNavigate: (page: PageId) => void;
 }
@@ -1090,7 +1149,7 @@ export function DeskView({ onNavigate }: DeskViewProps) {
               onClick={() => setShowContextDrawer((v) => !v)}
               className="flex items-center gap-1 rounded border border-slate-700 bg-slate-800/70 px-2 py-0.5 text-[11px] text-slate-300 hover:text-amber-300"
             >
-              板块动量 & 舆情 ({sectors.length})
+              板块动量 & 舆情
               {showContextDrawer ? (
                 <ChevronUp className="h-3 w-3" />
               ) : (
@@ -1143,7 +1202,7 @@ export function DeskView({ onNavigate }: DeskViewProps) {
                     contextTab === "sectors" ? "bg-slate-800 text-amber-300" : "text-slate-400"
                   }`}
                 >
-                  热点板块动量 ({sectors.length})
+                  {offlineDemoMode ? "演示板块动量" : "新浪大类行业榜"}
                 </button>
                 <button
                   type="button"
@@ -1163,23 +1222,7 @@ export function DeskView({ onNavigate }: DeskViewProps) {
             </div>
 
             {contextTab === "sectors" ? (
-              sectors.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed border-slate-800 bg-[#0b0e14] px-3 py-3 text-[11px] text-slate-400">
-                  <div>
-                    <div className="font-medium text-slate-300">未配置实时板块动量资讯源</div>
-                    <div className="mt-0.5 text-[10px] text-slate-500">
-                      为保障数据真实性，默认不展示模拟板块排行；可配置实时资讯 MCP 或在系统设置显式开启离线演示模式。
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate("settings")}
-                    className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
-                  >
-                    前往系统设置
-                  </button>
-                </div>
-              ) : (
+              !offlineDemoMode ? <LiveSectorMomentum /> : (
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
                   {sectors.map((sec) => (
                     <div
@@ -1199,28 +1242,16 @@ export function DeskView({ onNavigate }: DeskViewProps) {
                         onClick={() => void selectSymbol(sec.key_stock.symbol)}
                         className="mt-1.5 rounded bg-slate-800 px-2 py-0.5 text-[10px] text-sky-300 hover:bg-slate-700"
                       >
-                        领涨：{sec.key_stock.name} ({sec.key_stock.symbol})
+                        {sec.direction === "loss" ? "领跌" : "领涨"}：{sec.key_stock.name} ({sec.key_stock.symbol})
                       </button>
                     </div>
                   ))}
                 </div>
               )
             ) : rumors.length === 0 ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed border-slate-800 bg-[#0b0e14] px-3 py-3 text-[11px] text-slate-400">
-                <div>
-                  <div className="font-medium text-slate-300">未配置实时市场快讯资讯源</div>
-                  <div className="mt-0.5 text-[10px] text-slate-500">
-                    已禁用硬编码虚构传闻；接入外部快讯 MCP 后在此显示实时资讯，或可在设置中开启演示样例。
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate("settings")}
-                  className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-300 hover:bg-amber-500/20"
-                >
-                  前往系统设置
-                </button>
-              </div>
+              <p className="rounded border border-dashed border-slate-800 px-3 py-3 text-[11px] text-slate-400">
+                暂无可核实来源的市场快讯。
+              </p>
             ) : (
               <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                 {rumors.map((r) => (

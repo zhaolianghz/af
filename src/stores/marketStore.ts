@@ -6,6 +6,7 @@ import type {
   MacroIndexQuote,
   MarketRumorItem,
   SectorMomentumItem,
+  SectorSnapshot,
   WatchlistQuote,
 } from "../ipc/types";
 
@@ -15,6 +16,10 @@ interface MarketState {
   sessionActive: boolean;
   macroIndices: MacroIndexQuote[];
   sectors: SectorMomentumItem[];
+  sectorSnapshot: SectorSnapshot | null;
+  sectorLoading: boolean;
+  sectorError: string;
+  refreshSectorMomentum: () => Promise<void>;
   rumors: MarketRumorItem[];
   offlineDemoMode: boolean;
   preferences: AppPreferences;
@@ -29,6 +34,7 @@ interface MarketState {
     session?: { name: string; description: string; is_active: boolean };
     macro_indices?: MacroIndexQuote[];
     sectors?: SectorMomentumItem[];
+    sector_snapshot?: SectorSnapshot | null;
     rumors?: MarketRumorItem[];
     offline_demo_mode?: boolean;
     preferences?: AppPreferences;
@@ -66,6 +72,11 @@ export function quoteReadout(symbol: string, quote?: WatchlistQuote, chart?: Cha
 
 export function formatPct(pct: number | null) {
   return pct == null ? "—" : `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+}
+
+function latestSectorSnapshot(current: SectorSnapshot | null, incoming?: SectorSnapshot | null) {
+  if (!incoming || (current && current.as_of > incoming.as_of)) return current;
+  return incoming;
 }
 
 function patchChartWithTick(
@@ -110,6 +121,9 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   sessionActive: false,
   macroIndices: [],
   sectors: [],
+  sectorSnapshot: null,
+  sectorLoading: false,
+  sectorError: "",
   rumors: [],
   offlineDemoMode: false,
   preferences: {
@@ -137,6 +151,7 @@ export const useMarketStore = create<MarketState>((set, get) => ({
       sessionActive: Boolean(data.session?.is_active),
       macroIndices: data.macro_indices ?? [],
       sectors: data.sectors ?? [],
+      sectorSnapshot: latestSectorSnapshot(get().sectorSnapshot, data.sector_snapshot),
       rumors: data.rumors ?? [],
       offlineDemoMode: Boolean(data.offline_demo_mode),
       preferences: data.preferences ?? get().preferences,
@@ -199,6 +214,22 @@ export const useMarketStore = create<MarketState>((set, get) => ({
   setPeriod: async (period) => {
     const sym = get().activeSymbol;
     await get().selectSymbol(sym, period);
+  },
+
+  refreshSectorMomentum: async () => {
+    if (get().sectorLoading) return;
+    set({ sectorLoading: true });
+    try {
+      const { snapshot, error } = await ipcInvoke<{ snapshot: SectorSnapshot | null; error?: string }>("desk_sector_momentum");
+      set((state) => ({
+        sectorSnapshot: latestSectorSnapshot(state.sectorSnapshot, snapshot),
+        sectorError: error ?? "",
+      }));
+    } catch (e) {
+      set({ sectorError: String(e) });
+    } finally {
+      set({ sectorLoading: false });
+    }
   },
 
   refreshMacroIndices: async () => {

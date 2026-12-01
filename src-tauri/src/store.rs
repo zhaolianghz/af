@@ -5,6 +5,7 @@ use crate::{
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env,
@@ -31,6 +32,13 @@ impl Drop for WorkerLock {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct SavedSource {
+    id: i64,
+    enabled: bool,
+    config: Config,
+}
+
 pub struct Store {
     dir: PathBuf,
     db: Connection,
@@ -42,6 +50,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.execute_batch("PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS market_sources(id INTEGER PRIMARY KEY CHECK(id=1), connections TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS status(id INTEGER PRIMARY KEY CHECK(id=1), msg TEXT NOT NULL, updated TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS calendar(source TEXT PRIMARY KEY, asof TEXT NOT NULL, days TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS bars(source TEXT, symbol TEXT, day TEXT, high REAL, close REAL, volume REAL, PRIMARY KEY(source,symbol,day));
@@ -82,19 +91,151 @@ impl Store {
         }
         Ok(saved)
     }
-    pub fn save(&self, mut cfg: Config, key: &str) -> Result<()> {
-        cfg.normalize()?;
-        let _lock = self.lock()?;
-        if !cfg.mcp_profile.is_empty() {
-            crate::market_mcp::require_profile(&self.dir, &cfg.mcp_profile)?;
-        }
-        source::store_key(&cfg, key.trim())?;
-        self.db.execute(
-            "INSERT OR REPLACE INTO settings VALUES(1,?1)",
-            [serde_json::to_string(&cfg)?],
+    fn sources(&self) -> Result<Vec<SavedSource>> {
+        // One read snapshot also covers installations with only the original primary setting.
+        let (connections, legacy): (Option<String>, Option<String>) = self.db.query_row(
+            "SELECT (SELECT connections FROM market_sources WHERE id=1), (SELECT config FROM settings WHERE id=1)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        self.status("设置已保存，等待筛选")?;
+        if let Some(raw) = connections {
+            return Ok(serde_json::from_str(&raw)?);
+        }
+        match legacy {
+            Some(raw) => Ok(vec![SavedSource {
+                id: 1,
+                enabled: true,
+                config: serde_json::from_str(&raw)?,
+            }]),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Enabled connections in lookup order, starting with the current primary.
+    pub fn configured_sources(&self) -> Result<Vec<Config>> {
+        Ok(self
+            .sources()?
+            .into_iter()
+            .filter(|source| source.enabled)
+            .map(|source| source.config)
+            .collect())
+    }
+
+    /// Full-market adapters in lookup order. A fresh installation uses the default public feed.
+    pub fn universe_sources(&self) -> Result<Vec<Config>> {
+        let sources = self.sources()?;
+        if sources.is_empty() {
+            return Ok(vec![Config::default()]);
+        }
+        Ok(sources
+            .into_iter()
+            .filter(|source| {
+                source.enabled && (source.config.kind.is_public() || source.config.kind.is_mcp())
+            })
+            .map(|source| source.config)
+            .collect())
+    }
+
+    pub fn checked_source(&self, mut expected: Config) -> Result<Config> {
+        expected.normalize()?;
+        self.configured_sources()?
+            .into_iter()
+            .find(|cfg| cfg == &expected)
+            .context("行情连接已更新或停用，请重新保存后测试")
+    }
+
+    pub fn save(&self, cfg: Config, key: &str) -> Result<()> {
+        self.save_source(None, Some(cfg), key, true, true)?;
         Ok(())
+    }
+
+    /// Pass the connection ID and no config for state-only changes.
+    pub fn save_source(
+        &self,
+        id: Option<i64>,
+        update: impl Into<Option<Config>>,
+        key: &str,
+        enabled: bool,
+        make_primary: bool,
+    ) -> Result<i64> {
+        let _lock = self.lock()?;
+        let tx = self.db.unchecked_transaction()?;
+        let mut sources = self.sources()?;
+        let previous = match id {
+            Some(id) => Some(
+                sources
+                    .iter()
+                    .position(|s| s.id == id)
+                    .context("行情连接已变更，请刷新设置")?,
+            ),
+            None => None,
+        };
+        let cfg = match update.into() {
+            Some(mut cfg) => {
+                cfg.normalize()?;
+                if !cfg.mcp_profile.is_empty() {
+                    crate::market_mcp::require_profile(&self.dir, &cfg.mcp_profile)?;
+                }
+                cfg
+            }
+            None => sources[previous.context("请选择已保存的行情连接")?]
+                .config
+                .clone(),
+        };
+        let same_connection = |source: &SavedSource| {
+            let saved = &source.config;
+            saved.kind == cfg.kind
+                && saved.address == cfg.address
+                && saved.mcp_profile == cfg.mcp_profile
+                && saved.mcp_auth == cfg.mcp_auth
+        };
+        let matching = sources.iter().position(same_connection);
+        if let (Some(selected), Some(other)) = (previous, matching) {
+            anyhow::ensure!(selected == other, "该行情连接已配置");
+        }
+        if previous.is_none() && matching.is_some() && !make_primary {
+            bail!("该行情连接已配置，请编辑已保存的连接");
+        }
+        let (id, position) = match previous.or(matching) {
+            Some(index) => {
+                let old = sources.remove(index);
+                let position = if enabled && !old.enabled {
+                    sources.len()
+                } else {
+                    index
+                };
+                (old.id, position)
+            }
+            None => (
+                sources.iter().map(|s| s.id).max().unwrap_or(0) + 1,
+                sources.len(),
+            ),
+        };
+        source::store_key(&cfg, key.trim())?;
+        let position = if make_primary && enabled { 0 } else { position };
+        sources.insert(
+            position,
+            SavedSource {
+                id,
+                enabled,
+                config: cfg,
+            },
+        );
+        tx.execute(
+            "INSERT OR REPLACE INTO market_sources VALUES(1,?1)",
+            [serde_json::to_string(&sources)?],
+        )?;
+        if let Some(primary) = sources.iter().find(|source| source.enabled) {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings VALUES(1,?1)",
+                [serde_json::to_string(&primary.config)?],
+            )?;
+        } else {
+            tx.execute("DELETE FROM settings WHERE id=1", [])?;
+        }
+        self.status("行情设置已保存")?;
+        tx.commit()?;
+        Ok(id)
     }
     fn status(&self, msg: &str) -> Result<()> {
         self.db.execute(
@@ -104,7 +245,8 @@ impl Store {
         Ok(())
     }
     pub fn view(&self) -> Result<Value> {
-        let cfg = self.config()?;
+        let sources = self.sources()?;
+        let cfg = sources.iter().find(|s| s.enabled).map(|s| &s.config);
         let status: Option<(String, String)> = self
             .db
             .query_row("SELECT msg,updated FROM status WHERE id=1", [], |r| {
@@ -122,7 +264,7 @@ impl Store {
             runs.push(report);
         }
         Ok(
-            json!({"configured":cfg.is_some(),"config":cfg.unwrap_or_default(),"status":status,"runs":runs,"mcpProfiles":crate::market_mcp::list(&self.dir)?}),
+            json!({"configured":cfg.is_some(),"config":cfg.cloned().unwrap_or_default(),"sources":sources,"status":status,"runs":runs,"mcpProfiles":crate::market_mcp::list(&self.dir)?}),
         )
     }
     pub fn review(&self, id: i64) -> Result<Value> {
@@ -310,5 +452,161 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(format!("{day} 筛选完成，入选 {} 只", picks.len()))
+    }
+}
+
+#[cfg(test)]
+mod source_settings_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_primary_and_second_source_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let legacy = Config::default();
+        store
+            .db
+            .execute(
+                "INSERT INTO settings VALUES(1,?1)",
+                [serde_json::to_string(&legacy).unwrap()],
+            )
+            .unwrap();
+        let second = Config {
+            kind: Kind::Eastmoney,
+            symbols: vec!["600519.SH".into()],
+            ..Config::default()
+        };
+        store.save(second.clone(), "").unwrap();
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.config().unwrap(), Some(second.clone()));
+        let view = store.view().unwrap();
+        let entries = view["sources"]
+            .as_array()
+            .expect("settings must expose both saved sources");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["config"], json!(second));
+        assert_eq!(entries[1]["config"], json!(legacy));
+    }
+
+    #[test]
+    fn named_mcp_connections_edit_and_toggle_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::market_mcp::import(
+            dir.path(),
+            &json!({"mcpServers":{
+                "first":{"url":"https://first.example.com/mcp"},
+                "second":{"url":"https://second.example.com/mcp"}
+            }}),
+        )
+        .unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let first = Config {
+            kind: Kind::Mcp,
+            mcp_profile: "first".into(),
+            ..Config::default()
+        };
+        let second = Config {
+            kind: Kind::Mcp,
+            mcp_profile: "second".into(),
+            ..Config::default()
+        };
+        let first_id = store
+            .save_source(None, Some(first.clone()), "", true, false)
+            .unwrap();
+        let second_id = store
+            .save_source(None, Some(second.clone()), "", true, false)
+            .unwrap();
+        assert_ne!(first_id, second_id);
+        assert_eq!(
+            store.configured_sources().unwrap(),
+            [first.clone(), second.clone()]
+        );
+        assert!(
+            store
+                .save_source(None, Some(second.clone()), "", true, false)
+                .is_err()
+        );
+        assert!(
+            store
+                .save_source(Some(first_id), Some(second.clone()), "", true, false)
+                .is_err()
+        );
+        let edited = Config {
+            adjust: "forward".into(),
+            ..second.clone()
+        };
+        store
+            .save_source(Some(second_id), Some(edited.clone()), "", true, true)
+            .unwrap();
+        assert_eq!(
+            store.configured_sources().unwrap(),
+            [edited.clone(), first.clone()]
+        );
+        assert!(store.checked_source(second).is_err());
+        assert_eq!(store.checked_source(first.clone()).unwrap(), first);
+        drop(store);
+
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.config().unwrap(), Some(edited.clone()));
+        let view = store.view().unwrap().to_string();
+        assert!(!view.contains("example.com"));
+        assert_eq!(
+            crate::market_mcp::resolve(dir.path(), &edited.mcp_profile).unwrap()["url"],
+            "https://second.example.com/mcp"
+        );
+        store
+            .save_source(Some(second_id), None, "", false, false)
+            .unwrap();
+        assert_eq!(store.config().unwrap(), Some(first.clone()));
+        assert!(store.checked_source(edited.clone()).is_err());
+        store
+            .save_source(Some(first_id), None, "", false, false)
+            .unwrap();
+        assert!(store.config().unwrap().is_none());
+        assert!(store.configured_sources().unwrap().is_empty());
+        store
+            .save_source(Some(first_id), Some(first.clone()), "", true, false)
+            .unwrap();
+        store
+            .save_source(Some(second_id), Some(edited.clone()), "", true, false)
+            .unwrap();
+        assert_eq!(store.configured_sources().unwrap(), [first, edited]);
+    }
+    #[test]
+    fn universe_defaults_only_for_a_fresh_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.configured_sources().unwrap().is_empty());
+        assert_eq!(store.universe_sources().unwrap(), [Config::default()]);
+        let private = Config {
+            kind: Kind::Http,
+            address: "http://localhost:1234".into(),
+            symbols: vec!["600519.SH".into()],
+            ..Config::default()
+        };
+        store.save(private, "").unwrap();
+        assert!(store.universe_sources().unwrap().is_empty());
+        let mcp = Config {
+            kind: Kind::TdxMcp,
+            ..Config::default()
+        };
+        let public_id = store
+            .save_source(None, Some(Config::default()), "", true, false)
+            .unwrap();
+        let mcp_id = store
+            .save_source(None, Some(mcp.clone()), "", true, true)
+            .unwrap();
+        assert_eq!(
+            store.universe_sources().unwrap(),
+            [mcp.clone(), Config::default()]
+        );
+        store
+            .save_source(Some(public_id), Some(Config::default()), "", false, false)
+            .unwrap();
+        store
+            .save_source(Some(mcp_id), Some(mcp), "", false, false)
+            .unwrap();
+        assert!(store.universe_sources().unwrap().is_empty());
     }
 }

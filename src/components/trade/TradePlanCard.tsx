@@ -11,7 +11,7 @@ interface TradePlanCardProps {
 }
 
 export function TradePlanCard({ symbol, latestPrice, onPlanActivated }: TradePlanCardProps) {
-  const { activeAccountId, savePlan, loadPortfolio } = useTradeStore();
+  const { activeAccountId, plans, savePlan, loadPortfolio } = useTradeStore();
 
   const [entryHigh, setEntryHigh] = useState("");
   const [stopLoss, setStopLoss] = useState("");
@@ -26,6 +26,11 @@ export function TradePlanCard({ symbol, latestPrice, onPlanActivated }: TradePla
   const [riskWarnings, setRiskWarnings] = useState<string[]>([]);
   const [statusMsg, setStatusMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const entryCents = Math.round(Number(entryHigh) * 100);
+  const alreadyActive = plans.some((p) =>
+    p.account_id === activeAccountId && p.symbol === symbol && p.side === "BUY" &&
+    p.status === "active" && Math.round(p.entry_high * 100) === entryCents
+  );
 
   useEffect(() => {
     if (latestPrice > 0) {
@@ -284,10 +289,11 @@ export function TradePlanCard({ symbol, latestPrice, onPlanActivated }: TradePla
         <button
           type="button"
           onClick={() => void activatePlan()}
-          disabled={busy}
-          className="rounded bg-amber-500 py-1.5 font-medium text-slate-950 hover:bg-amber-400"
+          disabled={busy || alreadyActive}
+          title={alreadyActive ? "更改同价计划前，请先在交易计划列表中作废原计划" : undefined}
+          className="rounded bg-amber-500 py-1.5 font-medium text-slate-950 hover:bg-amber-400 disabled:opacity-60"
         >
-          激活计划与预警线
+          {alreadyActive ? "该买点已激活" : "激活计划与预警线"}
         </button>
       </div>
 

@@ -200,6 +200,48 @@ fn parse_report(data: &Value, date: NaiveDate) -> Result<Page> {
     Ok(Page { total, rows })
 }
 
+fn quote_columns() -> String {
+    QUOTE_FIELDS
+        .iter()
+        .map(|f| format!("{f}~01~SECURITY_CODE~{f}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub(super) fn quote_batch(
+    source: &Source<'_>,
+    symbols: &[String],
+    date: NaiveDate,
+) -> Result<Vec<Row>> {
+    // This report attaches live quoteColumns to the selected trading day's directory.
+    let ids = symbols
+        .iter()
+        .map(|id| format!("\"{id}\""))
+        .collect::<Vec<_>>()
+        .join(",");
+    let reply = json(
+        report(
+            source,
+            "RPT_VALUEANALYSIS_DET",
+            "SECUCODE,SECURITY_CODE,SECURITY_NAME_ABBR,TRADE_DATE",
+        )
+        .query(
+            "filter",
+            &format!("(TRADE_DATE='{date}')(SECUCODE in ({ids}))"),
+        )
+        .query("pageNumber", "1")
+        .query("pageSize", &symbols.len().to_string())
+        .query("quoteColumns", &quote_columns())
+        .timeout(std::time::Duration::from_secs(5)),
+    )?;
+    let page = parse_report(&reply, date)?;
+    ensure!(
+        page.total == page.rows.len() && page.rows.iter().all(|r| symbols.contains(&r.symbol)),
+        "东财返回了不匹配的报价批次"
+    );
+    Ok(page.rows)
+}
+
 // Data Center can attach the current quote feed to its own dated, listed-A-share
 // roster. Only quoteColumns supply quotes and their timestamps. The report date
 // is a membership date, not a publication time or an intraday quote timestamp.
@@ -212,11 +254,7 @@ fn data_center(source: &Source<'_>, progress: Progress<'_>) -> Result<Universe> 
             .query("pageSize", "1"),
     )?;
     let date = report_date(report_rows(&data)?.first().context("东财没有最近交易日")?)?;
-    let quote_columns = QUOTE_FIELDS
-        .iter()
-        .map(|f| format!("{f}~01~SECURITY_CODE~{f}"))
-        .collect::<Vec<_>>()
-        .join(",");
+    let quote_columns = quote_columns();
     let mut rows = Vec::new();
     let mut expected = None;
     loop {

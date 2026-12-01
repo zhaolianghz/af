@@ -1,12 +1,14 @@
 use crate::ai::gateway::{ChatMessage, GatewayModeTier, LlmConfig, LlmGateway};
 use crate::ai::jev::JevQuestion;
 use crate::ai::tools::{ToolCallResult, ToolRegistry};
+use crate::market::flows::leaders::{self, IndustryContext, LeaderRequest};
+use crate::market::flows::{self, FlowRequest};
 use crate::memory::MemoryService;
 use crate::skills::SkillService;
 use crate::trade::calculate_position_size;
 use anyhow::{Context, Result};
 use chrono::Utc;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -161,8 +163,9 @@ impl<'a> AgentRuntime<'a> {
         };
 
         // Load multi-turn thread history + latest candidate pool BEFORE inserting this prompt
-        let (prior_msgs, prior_candidates_payload, prior_turn_count) =
+        let (prior_msgs, prior_candidates_payload, prior_flow) =
             self.load_thread_context(thread_id);
+        let prior_turn_count = prior_msgs.len();
         let prior_hits_count = prior_candidates_payload
             .as_ref()
             .and_then(|p| p["hits"].as_array())
@@ -200,7 +203,49 @@ impl<'a> AgentRuntime<'a> {
         let mut jev_ab_backtest = false;
         let mut should_run_llm_react = true;
 
-        if self.gateway.is_jev_ready()
+        let today = Utc::now()
+            .with_timezone(&crate::model::shanghai())
+            .date_naive();
+        let previous_industry = self.wb_conn.query_row(
+            "SELECT c.context_json,h.content FROM harness_industry_context c JOIN harness_steps h ON h.id=c.step_id
+             WHERE h.id=(SELECT id FROM harness_steps WHERE thread_id=?1 AND role='assistant' ORDER BY rowid DESC LIMIT 1)",
+            [thread_id], |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?
+            .and_then(|(raw,content)|{
+                let mut ctx:IndustryContext=serde_json::from_str(&raw).ok()?;
+                ctx.restore_shown(&content);
+                Some(ctx)
+            });
+        let explain_label = skill_id.is_none() && leaders::label_question(prompt);
+        let continue_candidate_pool = prior_hits_count > 0
+            && previous_industry.is_none()
+            && prior_flow.is_none()
+            && leaders::refers_to_focus(prompt);
+        let leader_request = (skill_id.is_none() && !continue_candidate_pool)
+            .then(|| {
+                LeaderRequest::detect(
+                    prompt,
+                    previous_industry.as_ref(),
+                    prior_flow.as_ref(),
+                    today,
+                )
+            })
+            .flatten();
+        let mut next_industry = None;
+        let mut flow_request = skill_id
+            .is_none()
+            .then(|| FlowRequest::detect(prompt, prior_flow.as_ref(), today))
+            .flatten();
+        if let Some(req) = &mut flow_request
+            && self.mkt_conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM instruments WHERE length(name) >= 2 AND instr(?1,name)>0)",
+                [prompt], |r| r.get::<_, bool>(0)).unwrap_or(false) {
+            req.limitation = Some("这个问题提到了具体证券。当前资金流工具覆盖沪深大盘和行业排行；个股需要按证券代码查询逐日资金流。可查东方财富个股资金流：https://data.eastmoney.com/zjlx/detail.html".into());
+        }
+
+        if flow_request.is_none()
+            && leader_request.is_none()
+            && !explain_label
+            && self.gateway.is_jev_ready()
             && self.gateway.config.jev.use_in_routing
             && !self.cancel_flag.load(Ordering::Relaxed)
             && let Some((meta, skill_opt, wm, ab, escalate)) =
@@ -272,7 +317,13 @@ impl<'a> AgentRuntime<'a> {
             || prompt.contains("首阴")
             || prompt.contains("反包");
 
-        let intent_label = if is_followup_pick {
+        let intent_label = if leader_request.is_some() {
+            "识别为行业个股排名，核对成分与同日行情".to_string()
+        } else if explain_label {
+            "解释行业领涨标签口径".to_string()
+        } else if flow_request.is_some() {
+            "识别为市场资金流查询，按指定日期核对来源和指标口径".to_string()
+        } else if is_followup_pick {
             format!("识别为「接续上下文精选标的」（基于上轮 {prior_hits_count} 只候选）")
         } else if effective_whole_market {
             "识别为「全市场实时扫描 & 板块题材分析」".to_string()
@@ -300,7 +351,61 @@ impl<'a> AgentRuntime<'a> {
         );
 
         // Path 1: Follow-up selection on inherited candidates from previous turns ("在这些涨停股里推荐一只明早买入")
-        if is_followup_pick && let Some(ref prev_payload) = prior_candidates_payload {
+        if explain_label {
+            llm_narrative = leaders::LABEL_EXPLANATION.into();
+            next_industry = previous_industry;
+        } else if let Some(req) = leader_request {
+            emit_phase(
+                "ph_industry",
+                "tool_start",
+                "查询行业成分与个股排名",
+                "正在查询名单并核对请求交易日的个股证据",
+                "running",
+            );
+            let tr = tools_reg.industry_leaders(&req, previous_industry.as_ref());
+            llm_narrative = tr.data["answer"]
+                .as_str()
+                .context("缺少排名结果")?
+                .to_owned();
+            next_industry = serde_json::from_value(tr.data["context"].clone()).ok();
+            emit_phase(
+                "ph_industry",
+                "tool_done",
+                "完成行业排名核对",
+                &tr.summary,
+                "done",
+            );
+            if let Some(cb) = on_trace {
+                cb(&tr);
+            }
+            traces.push(tr);
+        } else if let Some(req) = flow_request {
+            if let Some(reason) = &req.limitation {
+                llm_narrative = reason.clone();
+            } else {
+                emit_phase(
+                    "ph_flow",
+                    "tool_start",
+                    "查询市场资金流",
+                    "正在核对所问交易日的市场数据",
+                    "running",
+                );
+                let tr = tools_reg.call_tool("market.fund_flow", &serde_json::to_value(req)?)?;
+                llm_narrative = flows::render(&tr.data);
+                next_industry = IndustryContext::from_flow(&tr.data);
+                emit_phase(
+                    "ph_flow",
+                    "tool_done",
+                    "完成资金流核对",
+                    &tr.summary,
+                    "done",
+                );
+                if let Some(cb) = on_trace {
+                    cb(&tr);
+                }
+                traces.push(tr);
+            }
+        } else if is_followup_pick && let Some(ref prev_payload) = prior_candidates_payload {
             emit_phase(
                 "ph_decision",
                 "decision",
@@ -445,10 +550,29 @@ impl<'a> AgentRuntime<'a> {
                     ),
                     "done",
                 );
-                let tool_defs = ToolRegistry::tools_for_mode("harness");
+                let mut tool_defs = ToolRegistry::tools_for_mode("harness");
+                if ![
+                    "账户",
+                    "帐户",
+                    "仓位",
+                    "持仓",
+                    "我的资金",
+                    "可用资金",
+                    "现金",
+                    "余额",
+                    "本金",
+                    "定仓",
+                    "我有多少钱",
+                ]
+                .iter()
+                .any(|w| prompt.contains(w))
+                {
+                    tool_defs.retain(|t| t.name != "ledger.account_summary");
+                }
                 let system = "你是 AF Selector 首席 A 股量化选股与买点研究 Agent。\n\
+                    默认像在聊天里一样直接回答，先说结果，按需要补充依据。简单问题用一两句话，多只股票可用短列表或表格。用户要求报告或指定格式时再按要求展开。\n\
                     核心行为准则：\n\
-                    1. 高效收敛原则：一般用 2~3 轮工具调用即可。第 1 轮先扫描候选（如 `skill_run` / `market_screen`），第 2 轮仅针对命中的 Top 2~4 只标的调用 `market_levels`（支撑/压力/ATR）和 `ledger_account_summary`，拿到有效候选后**立刻停止调用工具并直接输出最终中文建议**；\n\
+                    1. 按问题选择证据。市场资金流查询 market_fund_flow 并核对日期、覆盖范围及指标。快讯为空仅表示没有快讯。行业个股排名用 market_industry_leaders，跨来源比较要核对日期、覆盖和成交口径，金额之比不能证明资金轮动。个人账户只用于用户询问账户或仓位时。仅在选股任务中先筛选候选，再按需测算支撑、压力和 ATR；\n\
                     2. 严禁无意义反复调用工具：只要 `skill_run` 已评估多只标的并给出命中结果（或 `market_screen` 已返回命中），就不要在最后再去批量调用 `market_sync_bars`；仅当选股工具返回 `evaluated_count == 0` 或明确报错历史 K 线不足时才调用 `market_sync_bars` 补齐数据；\n\
                     3. 若用户指令中包含 `/技能名`、`/af/...`、`@技能名`、`@股票代码(名称)` 或 `@核心自选`/`@全市场`，属于显式点名的工具与标的，优先围绕这些指定标的和策略调 `market_levels`/`market_snapshot` 或 `skill_run`；\n\
                     4. 若用户只是打招呼/确认/闲聊（如「1」「你好」），自然简明回应，不要强行调用选股工具；\n\
@@ -511,6 +635,13 @@ impl<'a> AgentRuntime<'a> {
                             }
                             let mut tool_summary_lines = Vec::new();
                             for tc in reply.tool_calls {
+                                if !tool_defs.iter().any(|t| t.name == tc.name) {
+                                    tool_summary_lines.push(format!(
+                                        "未提供工具 {}，请依据当前任务的可用来源回答。",
+                                        tc.name
+                                    ));
+                                    continue;
+                                }
                                 let tid = format!("ph_tool_{}", tc.name);
                                 let friendly = friendly_tool_label(&tc.name);
                                 emit_phase(
@@ -535,7 +666,7 @@ impl<'a> AgentRuntime<'a> {
                             msgs.push(ChatMessage {
                                 role: "user".into(),
                                 content: format!(
-                                    "工具返回事实：\n{}\n若已有充足命中候选，请停止调用工具并直接基于以上带 evidence_id 的事实给出明确研究结论与推荐。",
+                                    "工具返回事实：\n{}\n按原问题引用以上证据作答。说明指标、日期、样本范围和缺失项。",
                                     tool_summary_lines.join("\n")
                                 ),
                             });
@@ -563,7 +694,7 @@ impl<'a> AgentRuntime<'a> {
                         "thinking",
                         "大模型汇总最终结论中",
                         &format!(
-                            "已收集研究工具数据，正在调用 {} 输出最终结论与推荐标的…",
+                            "已收集研究工具数据，正在调用 {} 回答原问题…",
                             self.gateway.config.model_strong
                         ),
                         "running",
@@ -571,7 +702,7 @@ impl<'a> AgentRuntime<'a> {
                     let mut final_msgs = msgs.clone();
                     final_msgs.push(ChatMessage {
                         role: "user".into(),
-                        content: "工具调用轮次已达上限，本轮禁止再调用任何工具。请立刻结合上面已返回的候选标的、现价、20日支撑压力位与 ATR 数据直接回答用户问题：明确给出最终结论与具体推荐观察标的（附代码、名称、现价、支撑止损位及对应 `[evidence_id]`），不要复述工具执行记录。".into(),
+                        content: "请直接回答用户原问题，引用已返回的 evidence_id。每个数值须有对应范围、日期和来源；缺少直接数据时，说明现有证据能支持的结论。用户要求选股时再给具体观察标的与风险位。".into(),
                     });
                     match self.gateway.complete(
                         Some(self.wb_conn),
@@ -672,7 +803,7 @@ impl<'a> AgentRuntime<'a> {
                     msgs.push(ChatMessage {
                         role: "user".into(),
                         content: format!(
-                            "用户指令：{prompt}\n\n确定性扫描证据 [{}]:\n{digest}\n\n请输出结构化中文分析与分类总结。",
+                            "用户指令：{prompt}\n\n确定性扫描证据 [{}]:\n{digest}\n\n先用一句话回答，再按题材简要列出相关股票。用户指定报告或其他格式时遵从其要求。",
                             trace.evidence_id
                         ),
                     });
@@ -857,7 +988,8 @@ impl<'a> AgentRuntime<'a> {
         let assistant_step_id = format!("stp_a_{}", Utc::now().timestamp_micros());
         let first_kind = artifacts.first().map(|a| a.kind.as_str());
         let first_payload = serde_json::to_string(&artifacts)?;
-        let _ = self.wb_conn.execute(
+        let tx = self.wb_conn.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO harness_steps (id, thread_id, role, mode, content, artifact_kind, artifact_json, evidence_ids_json, created_at)
              VALUES (?1, ?2, 'assistant', 'harness', ?3, ?4, ?5, ?6, ?7)",
             params![
@@ -869,7 +1001,14 @@ impl<'a> AgentRuntime<'a> {
                 serde_json::to_string(&evidence_ids)?,
                 Utc::now().to_rfc3339()
             ],
-        );
+        )?;
+        if let Some(context) = next_industry {
+            tx.execute(
+                "INSERT INTO harness_industry_context(step_id,context_json) VALUES(?1,?2)",
+                params![assistant_step_id, serde_json::to_string(&context)?],
+            )?;
+        }
+        tx.commit()?;
 
         Ok(HarnessReply {
             thread_id: thread_id.to_string(),
@@ -1739,30 +1878,44 @@ impl<'a> AgentRuntime<'a> {
         }
     }
 
-    fn load_thread_context(&self, thread_id: &str) -> (Vec<ChatMessage>, Option<Value>, usize) {
+    fn load_thread_context(
+        &self,
+        thread_id: &str,
+    ) -> (Vec<ChatMessage>, Option<Value>, Option<FlowRequest>) {
         let Ok(mut stmt) = self.wb_conn.prepare(
-            "SELECT role, content, artifact_json FROM harness_steps
+            "SELECT role, content, artifact_json, created_at FROM harness_steps
              WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 8",
         ) else {
-            return (Vec::new(), None, 0);
+            return (Vec::new(), None, None);
         };
         let Ok(rows) = stmt.query_map(params![thread_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
             ))
         }) else {
-            return (Vec::new(), None, 0);
+            return (Vec::new(), None, None);
         };
-        let mut collected: Vec<(String, String, Option<String>)> =
-            rows.filter_map(Result::ok).collect();
+        let mut collected: Vec<_> = rows.filter_map(Result::ok).collect();
         collected.reverse();
-        let total = collected.len();
+        let mut prior_flow = None;
 
         let mut prior_candidates: Option<Value> = None;
         let mut msgs = Vec::new();
-        for (role, content, art_raw) in &collected {
+        for (role, content, art_raw, created_at) in &collected {
+            if role == "user" {
+                prior_flow = chrono::DateTime::parse_from_rfc3339(created_at)
+                    .ok()
+                    .and_then(|stamp| {
+                        FlowRequest::detect(
+                            content,
+                            prior_flow.as_ref(),
+                            stamp.with_timezone(&crate::model::shanghai()).date_naive(),
+                        )
+                    });
+            }
             if let Some(raw) = art_raw
                 && let Ok(arts) = serde_json::from_str::<Vec<Value>>(raw)
             {
@@ -1785,7 +1938,7 @@ impl<'a> AgentRuntime<'a> {
                 });
             }
         }
-        (msgs, prior_candidates, total)
+        (msgs, prior_candidates, prior_flow)
     }
 }
 
@@ -1944,6 +2097,8 @@ fn friendly_tool_label(tool_name: &str) -> &'static str {
         "skill.run" => "运行量化策略筛选",
         "backtest.run" => "执行历史组合回测",
         "market.screen" => "扫描全市场实时行情",
+        "market.fund_flow" => "核对大盘和行业资金流",
+        "market.industry_leaders" => "查询行业成分与个股排名",
         "market.sync_bars" => "拉取全市场与 90 日历史 K 线",
         "market.levels" => "测算支撑阻力位与波动风控",
         "market.snapshot" => "获取标的实时盘口快照",

@@ -146,6 +146,19 @@ fn merge_quotes(rows: &mut [Row], bytes: &[u8]) -> Result<()> {
             pe_ttm: num(39),
         }
         .apply(row);
+        // Tencent's quote page renders slots 7/8 as 外盘/内盘 in board lots.
+        // Slot 10 is a bid queue size and slot 36 is the total traded volume.
+        if row.quote_ms.is_some()
+            && let Some(total) = row.values.get("volume").map(|shares| shares / 100.)
+        {
+            for (index, key) in [(7, "active_buy_lots"), (8, "active_sell_lots")] {
+                if let Some(lots) = fields.get(index).and_then(|s| s.parse::<u64>().ok())
+                    && lots as f64 <= total
+                {
+                    row.values.insert(key.into(), lots as f64);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -174,33 +187,37 @@ pub(super) fn universe(source: &Source<'_>, progress: Progress<'_>) -> Result<Un
     let total = rows.len();
     let mut loaded = 0;
     for batch in rows.chunks_mut(PAGE) {
-        let ids = batch
-            .iter()
-            .map(|row| {
-                let (code, exchange) = row
-                    .symbol
-                    .split_once('.')
-                    .expect("validated A-share symbol");
-                format!("{}{code}", exchange.to_ascii_lowercase())
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        let req = source
-            .agent
-            .get(&format!("{QUOTES}{ids}"))
-            .set("Referer", "https://gu.qq.com/");
-        let mut bytes = Vec::new();
-        response(req)
-            .context("腾讯批量行情读取失败")?
-            .into_reader()
-            .take(MAX_BATCH_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= MAX_BATCH_BYTES, "腾讯行情批次过大");
-        merge_quotes(batch, &bytes)?;
+        quote_batch(source, batch)?;
         loaded += batch.len();
         progress(loaded, total)?;
     }
     finish(rows)
+}
+
+pub(super) fn quote_batch(source: &Source<'_>, batch: &mut [Row]) -> Result<()> {
+    let ids = batch
+        .iter()
+        .map(|row| {
+            let (code, exchange) = row
+                .symbol
+                .split_once('.')
+                .expect("validated A-share symbol");
+            format!("{}{code}", exchange.to_ascii_lowercase())
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let req = source
+        .agent
+        .get(&format!("{QUOTES}{ids}"))
+        .set("Referer", "https://gu.qq.com/");
+    let mut bytes = Vec::new();
+    response(req)
+        .context("腾讯批量行情读取失败")?
+        .into_reader()
+        .take(MAX_BATCH_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_BATCH_BYTES, "腾讯行情批次过大");
+    merge_quotes(batch, &bytes)
 }
 
 #[cfg(test)]
@@ -253,6 +270,9 @@ mod tests {
             (1, "平安银行"),
             (2, "000001"),
             (3, "12.22"),
+            (7, "0"),
+            (8, "1874222"),
+            (10, "999"),
             (4, "12.04"),
             (5, "11.99"),
             (30, "20261120161500"),
@@ -279,6 +299,8 @@ mod tests {
         let (bytes, _, _) = GBK.encode(&body);
         merge_quotes(&mut rows, &bytes).unwrap();
         assert_eq!(rows[0].name.as_deref(), Some("平安银行"));
+        assert_eq!(rows[0].values.get("active_buy_lots"), Some(&0.));
+        assert_eq!(rows[0].values.get("active_sell_lots"), Some(&1874222.));
         assert_eq!(rows[0].values["volume"], 213_498_900.);
         assert_eq!(rows[0].values["turnover"], 2_581_567_474.);
         assert_eq!(rows[0].values["pe_ttm"], 5.45);

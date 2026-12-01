@@ -6,6 +6,147 @@ use crate::skills::registry::load_market_universe;
 use crate::trade::{LedgerService, PlanService, RiskConfig, RiskGate, TakeProfitTarget, TradePlan};
 use tempfile::tempdir;
 
+fn active_buy_plan() -> TradePlan {
+    TradePlan {
+        id: 0,
+        account_id: 1,
+        symbol: "600839.SH".into(),
+        side: "BUY".into(),
+        entry_low: 6.82,
+        entry_high: 6.92,
+        stop_loss: 6.44,
+        take_profits: vec![TakeProfitTarget {
+            target_price: 7.96,
+            close_ratio: 1.0,
+        }],
+        max_risk_amt: 1000.0,
+        planned_qty: 100,
+        status: "active".into(),
+        thesis: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+#[test]
+fn active_plan_rejects_duplicate_entry_without_rearming_alerts() {
+    let dir = tempdir().unwrap();
+    let db = WorkbenchDb::open(dir.path()).unwrap();
+    let svc = PlanService::new(&db.conn);
+    let plan = active_buy_plan();
+    let id = svc.save_plan(&plan).unwrap();
+    db.conn
+        .execute(
+            "UPDATE alert_rules SET state='cooldown' WHERE plan_id=?1",
+            [id],
+        )
+        .unwrap();
+    assert!(svc.save_plan(&plan).is_err());
+    assert!(
+        svc.save_plan(&TradePlan {
+            entry_high: 6.9201,
+            ..plan.clone()
+        })
+        .is_err()
+    );
+    assert_eq!(svc.list_plans(None, Some("active")).unwrap().len(), 1);
+    let counts: (i64, i64) = db
+        .conn
+        .query_row(
+            "SELECT COUNT(*), SUM(state='cooldown') FROM alert_rules",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(counts, (3, 3));
+
+    let draft = svc
+        .save_plan(&TradePlan {
+            status: "draft".into(),
+            ..plan.clone()
+        })
+        .unwrap();
+    assert!(
+        svc.save_plan(&TradePlan {
+            id: draft,
+            ..plan.clone()
+        })
+        .is_err()
+    );
+    for distinct in [
+        TradePlan {
+            entry_high: 6.93,
+            ..plan.clone()
+        },
+        TradePlan {
+            account_id: 2,
+            ..plan.clone()
+        },
+        TradePlan {
+            symbol: "000001.SZ".into(),
+            ..plan.clone()
+        },
+        TradePlan {
+            side: "SELL".into(),
+            ..plan.clone()
+        },
+    ] {
+        svc.save_plan(&distinct).unwrap();
+    }
+    svc.save_plan(&TradePlan {
+        id,
+        status: "invalidated".into(),
+        ..plan.clone()
+    })
+    .unwrap();
+    assert_eq!(
+        svc.save_plan(&TradePlan { id: draft, ..plan }).unwrap(),
+        draft
+    );
+}
+
+#[test]
+fn active_plan_upgrade_retires_old_duplicates_and_their_alerts() {
+    let dir = tempdir().unwrap();
+    let db = WorkbenchDb::open(dir.path()).unwrap();
+    db.conn
+        .execute_batch("DROP INDEX IF EXISTS active_plan_entry; PRAGMA user_version=0;")
+        .unwrap();
+    let svc = PlanService::new(&db.conn);
+    let plan = active_buy_plan();
+    let old = svc.save_plan(&plan).unwrap();
+    let latest = svc.save_plan(&plan).unwrap();
+    db.conn
+        .execute(
+            "UPDATE alert_rules SET state='cooldown' WHERE plan_id=?1",
+            [latest],
+        )
+        .unwrap();
+    drop(db);
+
+    for _ in 0..2 {
+        let db = WorkbenchDb::open(dir.path()).unwrap();
+        let svc = PlanService::new(&db.conn);
+        let active = svc.list_plans(None, Some("active")).unwrap();
+        assert_eq!(active.iter().map(|p| p.id).collect::<Vec<_>>(), [latest]);
+        assert_eq!(
+            svc.list_plans(None, Some("invalidated")).unwrap()[0].id,
+            old
+        );
+        for (id, state) in [(old, "disabled"), (latest, "cooldown")] {
+            let count: i64 = db
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM alert_rules WHERE plan_id=?1 AND state=?2",
+                    rusqlite::params![id, state],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 3);
+        }
+    }
+}
+
 #[test]
 fn encrypted_backup_roundtrip_fts_backtest_and_t_plus_1_work() {
     let dir = tempdir().unwrap();

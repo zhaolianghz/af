@@ -289,6 +289,11 @@ impl WorkbenchDb {
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS harness_industry_context (
+                step_id TEXT PRIMARY KEY REFERENCES harness_steps(id) ON DELETE CASCADE,
+                context_json TEXT NOT NULL
+            );
+
             -- Legacy screening/review compatibility tables
             CREATE TABLE IF NOT EXISTS settings (
                 id INTEGER PRIMARY KEY CHECK(id=1),
@@ -431,6 +436,8 @@ impl WorkbenchDb {
                 created_at TEXT NOT NULL
             );",
         )?;
+
+        Self::migrate_active_plan_entries(conn)?;
 
         // Seed dual-track accounts: paper (#1) and live_manual (#2)
         let account_count: i64 =
@@ -625,6 +632,39 @@ impl WorkbenchDb {
             )?;
         }
 
+        Ok(())
+    }
+
+    fn migrate_active_plan_entries(conn: &Connection) -> Result<()> {
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version >= 1 {
+            return Ok(());
+        }
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut retire = tx.prepare(
+                "UPDATE trade_plans SET status='invalidated', updated_at=?1
+                 WHERE status='active' AND id NOT IN (
+                     SELECT MAX(id) FROM trade_plans WHERE status='active'
+                     GROUP BY account_id, symbol, side, ROUND(entry_high * 100)
+                 ) RETURNING id",
+            )?;
+            let mut disable = tx.prepare(
+                "UPDATE alert_rules SET state='disabled', updated_at=?1 WHERE plan_id=?2",
+            )?;
+            for id in retire.query_map([&now], |r| r.get::<_, i64>(0))? {
+                disable.execute(params![now, id?])?;
+            }
+        }
+        tx.execute_batch(
+            "CREATE UNIQUE INDEX IF NOT EXISTS active_plan_entry
+             ON trade_plans(account_id, symbol, side, ROUND(entry_high * 100))
+             WHERE status='active';
+             PRAGMA user_version=1;",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

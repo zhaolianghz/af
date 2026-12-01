@@ -1,5 +1,6 @@
 use crate::ai::gateway::ToolSpec;
 use crate::backtest::engine::{BacktestConfig, BacktestEngine};
+use crate::market::flows::leaders::{self, IndustryContext, LeaderRequest};
 use crate::market::{QuoteHub, load_desk_intelligence};
 use crate::memory::MemoryService;
 use crate::skills::SkillService;
@@ -73,6 +74,25 @@ impl<'a> ToolRegistry<'a> {
                             "max_positions": { "type": "integer" }
                         },
                         "required": ["skill_id"]
+                    }),
+                },
+                ToolDefinition {
+                    name: "market.industry_leaders".into(),
+                    description: "查指定新浪行业成分，按同日涨幅、成交额、资金或主力净流入排名。".into(),
+                    parameters: json!({"type":"object","properties":{"query":{"type":"string","description":"含行业、日期和排名指标的原问题"}},"required":["query"]}),
+                },
+                ToolDefinition {
+                    name: "market.fund_flow".into(),
+                    description: "查询指定日期沪深大盘主力与大单净额、行业买卖金额和北向披露口径。仅用于大盘或跨行业比较。".into(),
+                    parameters: json!({
+                        "type":"object", "properties":{
+                            "date":{"type":"string","description":"中国交易日期 YYYY-MM-DD"},
+                            "market":{"type":"boolean","description":"查询沪深大盘"},
+                            "sectors":{"type":"boolean","description":"查询行业排名"},
+                            "northbound":{"type":"boolean","description":"查询北向净额披露情况"},
+                            "selling":{"type":"boolean","description":"比较行业流入和主动卖出总额"},
+                            "indirect":{"type":"boolean","description":"补充当日样本涨跌家数"}
+                        }, "required":["date"]
                     }),
                 },
                 ToolDefinition {
@@ -256,12 +276,56 @@ impl<'a> ToolRegistry<'a> {
         }
     }
 
+    pub(super) fn industry_leaders(
+        &self,
+        req: &LeaderRequest,
+        prior: Option<&IndustryContext>,
+    ) -> ToolCallResult {
+        let now = Utc::now();
+        let (mut data, answer) = leaders::run(self.mkt_conn, self.data_dir, req, prior);
+        data["answer"] = json!(answer);
+        ToolCallResult {
+            evidence_id: format!("evi_market_industry_leaders_{}", now.timestamp_micros()),
+            tool_name: "market.industry_leaders".into(),
+            timestamp: now.to_rfc3339(),
+            summary: format!("{} 行业成分与个股排名核对完成", req.date),
+            data,
+        }
+    }
+
     pub fn call_tool(&self, name: &str, params: &Value) -> Result<ToolCallResult> {
         let now = Utc::now();
         let evidence_id = format!("evi_{}_{}", name.replace('.', "_"), now.timestamp_millis());
         let ts = now.to_rfc3339();
 
         match name {
+            "market.industry_leaders" => {
+                let q = params["query"].as_str().context("缺少行业排名问题")?;
+                let date = now.with_timezone(&crate::model::shanghai()).date_naive();
+                let req =
+                    LeaderRequest::detect(q, None, None, date).context("请指定行业和排名指标")?;
+                Ok(self.industry_leaders(&req, None))
+            }
+            "market.fund_flow" => {
+                let req: crate::market::flows::FlowRequest =
+                    serde_json::from_value(params.clone())?;
+                anyhow::ensure!(
+                    req.market
+                        || req.sectors
+                        || req.northbound
+                        || req.indirect
+                        || req.limitation.is_some(),
+                    "未指定资金流查询范围"
+                );
+                let data = crate::market::flows::collect(self.mkt_conn, &req);
+                Ok(ToolCallResult {
+                    evidence_id,
+                    tool_name: name.into(),
+                    timestamp: ts,
+                    summary: format!("{} 资金流数据核对完成", req.date),
+                    data,
+                })
+            }
             "skill.list" => {
                 let skills = SkillService::new(self.wb_conn).list_skills()?;
                 let summary = format!("共加载 {} 个选股与分析 Skill", skills.len());
@@ -398,19 +462,7 @@ impl<'a> ToolRegistry<'a> {
                 let mut target_list = symbols.unwrap_or_default();
                 if target_list.is_empty() {
                     // Refresh live universe first if snapshots are sparse, then hydrate top active liquid pool
-                    let cfg = crate::store::Store::open(self.data_dir)
-                        .ok()
-                        .and_then(|s| s.config().ok().flatten())
-                        .filter(|c| c.kind.is_public() || c.kind.is_mcp())
-                        .unwrap_or_default();
-                    let fallback = crate::model::Config::default();
-                    let src = match crate::source::Source::new_at(&cfg, self.data_dir) {
-                        Ok(s) => Some(s),
-                        Err(_) => crate::source::Source::new_at(&fallback, self.data_dir).ok(),
-                    };
-                    if let Some(s) = src
-                        && let Ok(universe) = s.ai_universe(false, &|_, _| Ok(()))
-                    {
+                    if let Ok((universe, _)) = harness_universe(self.data_dir) {
                         let _ = crate::storage::MarketDb::open(self.data_dir)
                             .and_then(|m| m.upsert_universe_snapshot(&universe));
                     }
@@ -1175,6 +1227,30 @@ fn build_theme_groups(hits: &[crate::skills::SkillHit]) -> (Vec<Value>, Vec<Valu
     (sector_groups, concept_groups)
 }
 
+fn harness_universe(data_dir: &Path) -> Result<(crate::ai_pick::Universe, String)> {
+    let configs = crate::store::Store::open(data_dir)?.universe_sources()?;
+    let mut attempts = Vec::new();
+    for cfg in configs {
+        let label = if cfg.mcp_profile.is_empty() {
+            format!("{:?}", cfg.kind)
+        } else {
+            cfg.mcp_profile.clone()
+        };
+        let snapshot = crate::source::Source::new_at(&cfg, data_dir)
+            .and_then(|source| source.ai_universe(false, &|_, _| Ok(())));
+        if let Ok(u) = snapshot
+            && !u.rows.is_empty()
+        {
+            return Ok((u, label));
+        }
+        attempts.push(label);
+    }
+    if attempts.is_empty() {
+        bail!("没有启用支持全市场快照的行情源");
+    }
+    bail!("这些行情源未返回全市场快照：{}", attempts.join("、"))
+}
+
 fn try_live_market_snapshot_screen(data_dir: &Path, query: &str) -> Result<Option<Value>> {
     let want_limit_up = query.contains("涨停");
     let want_limit_down = query.contains("跌停");
@@ -1210,17 +1286,7 @@ fn try_live_market_snapshot_screen(data_dir: &Path, query: &str) -> Result<Optio
         })));
     }
 
-    let cfg = crate::store::Store::open(data_dir)
-        .ok()
-        .and_then(|s| s.config().ok().flatten())
-        .filter(|c| c.kind.is_public() || c.kind.is_mcp())
-        .unwrap_or_default();
-    let fallback = crate::model::Config::default();
-    let src = match crate::source::Source::new_at(&cfg, data_dir) {
-        Ok(s) => s,
-        Err(_) => crate::source::Source::new_at(&fallback, data_dir)?,
-    };
-    let universe = src.ai_universe(false, &|_, _| Ok(()))?;
+    let (universe, source) = harness_universe(data_dir)?;
     let mkt = crate::storage::MarketDb::open(data_dir)?;
     let (_, target_date) = mkt.upsert_universe_snapshot(&universe)?;
 
@@ -1293,6 +1359,7 @@ fn try_live_market_snapshot_screen(data_dir: &Path, query: &str) -> Result<Optio
 
     Ok(Some(json!({
         "skill_id": "live-market-screen",
+        "source":source,
         "skill_version": "live",
         "target_date": target_date,
         "warmup_bars": 0,

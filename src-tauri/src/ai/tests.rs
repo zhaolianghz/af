@@ -651,3 +651,245 @@ fn harness_slash_and_at_skill_invocation_binds_exact_skill_offline() {
         .unwrap();
     assert!(at_reply.artifacts[0].title.contains("af/quiet-pullback"));
 }
+
+#[test]
+fn market_flow_question_and_source_followup_use_only_market_evidence() {
+    let dir = tempdir().unwrap();
+    let (wb, mkt) = crate::storage::init_databases(dir.path()).unwrap();
+    let mut rt = AgentRuntime::new(&wb.conn, &mkt.conn, dir.path(), LlmConfig::default());
+    let reply = rt
+        .run_harness(
+            "scope_test",
+            "2025-01-06 北向资金净流入多少？",
+            None,
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(reply.tool_traces.len(), 1);
+    assert_eq!(reply.tool_traces[0].tool_name, "market.fund_flow");
+    assert!(reply.summary.contains("2025-01-06") && reply.summary.contains("无法计算"));
+    assert!(!reply.summary.contains("账户"));
+    let reply = rt
+        .run_harness("scope_test", "哪里能查？", None, None, false, None)
+        .unwrap();
+    assert_eq!(reply.tool_traces[0].data["request"]["date"], "2025-01-06");
+    assert!(
+        !reply.tool_traces[0].data["request"]["sectors"]
+            .as_bool()
+            .unwrap()
+    );
+    let stored: String = wb
+        .conn
+        .query_row(
+            "SELECT evidence_ids_json FROM harness_steps WHERE id=?1",
+            [reply.step_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stored.contains(&reply.evidence_ids[0]));
+}
+
+#[test]
+#[ignore = "联网核验实际 Harness 问答及同一线程的板块追问"]
+fn live_harness_market_flow_and_sector_followup() {
+    let dir = tempdir().unwrap();
+    let (wb, mkt) = crate::storage::init_databases(dir.path()).unwrap();
+    let mut rt = AgentRuntime::new(&wb.conn, &mkt.conn, dir.path(), LlmConfig::default());
+    for prompt in ["今天的资金走势", "哪些板块流入多、卖出少？"] {
+        let reply = rt
+            .run_harness("live_flow", prompt, None, None, false, None)
+            .unwrap();
+        println!("{}\n{}", prompt, reply.summary);
+        assert_eq!(reply.tool_traces.len(), 1);
+        let tr = &reply.tool_traces[0];
+        assert_eq!(tr.tool_name, "market.fund_flow");
+        if tr.data["request"]["market"] == true {
+            assert!(tr.data["market"]["main_net_yuan"].is_number());
+        }
+        assert!(
+            tr.data["sectors"]["rows"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty())
+        );
+    }
+}
+
+#[test]
+fn industry_leader_question_has_a_scoped_tool_even_without_quote_history() {
+    let dir = tempdir().unwrap();
+    let (wb, mkt) = crate::storage::init_databases(dir.path()).unwrap();
+    let mut rt = AgentRuntime::new(&wb.conn, &mkt.conn, dir.path(), LlmConfig::default());
+    let reply = rt
+        .run_harness(
+            "leader_test",
+            "2018-01-03 有色金属 龙头推荐",
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        reply
+            .tool_traces
+            .iter()
+            .map(|t| t.tool_name.as_str())
+            .collect::<Vec<_>>(),
+        ["market.industry_leaders"]
+    );
+    assert!(reply.summary.contains("2018-01-03"));
+    assert!(!reply.summary.contains("账户") && !reply.summary.contains("补齐日线"));
+}
+
+#[test]
+fn industry_rankings_keep_the_day_scope_and_metric_across_turns() {
+    let dir = tempdir().unwrap();
+    let (wb, mkt) = crate::storage::init_databases(dir.path()).unwrap();
+    let date = "2020-08-03";
+    let cache = |name: &str, mut value: serde_json::Value| {
+        value["retrieved_at"] = json!("2020-08-03T15:05:00+08:00");
+        value["date"] = json!(date);
+        mkt.conn
+            .execute(
+                "INSERT INTO fund_flow_cache(series,day,payload) VALUES(?1,?2,?3)",
+                rusqlite::params![name, date, value.to_string()],
+            )
+            .unwrap();
+    };
+    cache(
+        "sina_industry",
+        json!({"rows":[{"name":"有色金属","node":"new_ysjs","net_yuan":90000000.0}]}),
+    );
+    cache(
+        "industry_members/new_ysjs",
+        json!({"expected":3,"listed":2,"membership_complete":false,
+        "membership_symbols":["600111.SH","000831.SZ"],"rows":[
+            {"symbol":"600111.SH","name":"甲","change_pct":3.5,"amount_yuan":8000000000.0,"source":"源一"},
+            {"symbol":"000831.SZ","name":"乙","change_pct":4.0,"amount_yuan":80000000.0,"source":"源二","active_buy_lots":0,"active_sell_lots":123,"as_of":"2020-08-03T15:00:00+08:00"}
+        ]}),
+    );
+    cache(
+        "industry_funds/new_ysjs",
+        json!({"source":"新浪","rows":[
+            {"symbol":"600111.SH","name":"甲","net_yuan":123000000.0,"main_net_yuan":1000000.0},
+            {"symbol":"000831.SZ","name":"乙","net_yuan":12000000.0,"main_net_yuan":9000000.0},
+            {"symbol":"600000.SH","name":"行业外股票","net_yuan":99999000000.0,"main_net_yuan":99999000000.0}
+        ]}),
+    );
+    let mut rt = AgentRuntime::new(&wb.conn, &mkt.conn, dir.path(), LlmConfig::default());
+    for (prompt, first) in [
+        ("2020-08-03 有色金属 龙头推荐", "乙"),
+        ("这个行业的资金龙头呢？", "甲"),
+        ("那主力龙头呢？", "乙"),
+    ] {
+        let r = rt
+            .run_harness("dated", prompt, None, None, false, None)
+            .unwrap();
+        assert_eq!(r.tool_traces.len(), 1);
+        assert_eq!(r.tool_traces[0].tool_name, "market.industry_leaders");
+        assert!(
+            r.summary.contains(date) && r.summary.contains("已核验样本"),
+            "{}",
+            r.summary
+        );
+        assert_eq!(
+            r.summary
+                .lines()
+                .find(|s| s.contains(".SH）") || s.contains(".SZ）"))
+                .unwrap()
+                .chars()
+                .next(),
+            first.chars().next()
+        );
+        assert!(!r.summary.contains("行业外股票"));
+    }
+    let lots = rt
+        .run_harness("dated", "这几只股票各买了多少手？", None, None, false, None)
+        .unwrap();
+    assert!(
+        lots.summary
+            .contains("乙（000831.SZ） 主动买入 0 手，主动卖出 123 手"),
+        "{}",
+        lots.summary
+    );
+    assert!(lots.summary.contains("甲（600111.SH） 主动买入手数未取得"));
+    let named = rt
+        .run_harness("dated", "甲买了多少手？", None, None, false, None)
+        .unwrap();
+    assert!(named.summary.contains("600111.SH") && !named.summary.contains("000831.SZ"));
+    let r = rt
+        .run_harness(
+            "dated",
+            "同花顺为什么有领涨龙头标签？",
+            None,
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+    assert!(r.tool_traces.is_empty() && r.summary.contains("规则"));
+}
+
+#[test]
+#[ignore = "联网验证行业成分、逐股行情和资金"]
+fn live_industry_leader_followup_uses_today_and_registered_sources() {
+    let dir = tempdir().unwrap();
+    let (wb, mkt) = crate::storage::init_databases(dir.path()).unwrap();
+    let sources = crate::store::Store::open(dir.path()).unwrap();
+    sources.save(crate::model::Config::default(), "").unwrap();
+    sources
+        .save_source(
+            None,
+            crate::model::Config {
+                kind: crate::model::Kind::Eastmoney,
+                ..Default::default()
+            },
+            "",
+            true,
+            false,
+        )
+        .unwrap();
+    assert_eq!(sources.configured_sources().unwrap().len(), 2);
+    let mut rt = AgentRuntime::new(&wb.conn, &mkt.conn, dir.path(), LlmConfig::default());
+    let first = rt
+        .run_harness("live", "今天的资金走势", None, None, false, None)
+        .unwrap();
+    assert!(
+        first.tool_traces[0].data["sectors"]["rows"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|s| s["node"] == "new_ysjs"))
+    );
+    for (q, k) in [
+        ("有色金属  龙头推荐", "members"),
+        ("这个行业的资金龙头呢？", "funds"),
+    ] {
+        let r = rt.run_harness("live", q, None, None, false, None).unwrap();
+        println!("{}", r.summary);
+        let tr = &r.tool_traces[0];
+        assert_eq!(tr.tool_name, "market.industry_leaders");
+        if k == "members" {
+            assert!(tr.data["trade_lots"].as_object().is_some_and(
+                |rows| rows.len() >= 3 && rows.values().all(|r| r["active_buy_lots"].is_u64())
+            ));
+            let follow = rt
+                .run_harness(
+                    "live",
+                    "这几只股票分别买了多少手？",
+                    None,
+                    None,
+                    false,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                follow.tool_traces[0].data["stocks"],
+                tr.data["context"]["shown"]
+            );
+            assert!(follow.summary.contains("主动买入"));
+        }
+        assert_eq!(tr.data["industry"], "有色金属");
+        assert!(tr.data[k]["rows"].as_array().is_some_and(|xs| xs.len() > 1));
+    }
+}

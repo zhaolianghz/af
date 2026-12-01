@@ -14,6 +14,35 @@ type Progress<'a> = &'a dyn Fn(usize, usize) -> Result<()>;
 const MAX_LISTED: usize = 100_000;
 
 impl Source<'_> {
+    /// Fetch only the requested securities, using the same normalization as the full market.
+    pub(crate) fn public_quote_batch(
+        &self,
+        symbols: &[String],
+        date: chrono::NaiveDate,
+    ) -> Result<Vec<Row>> {
+        ensure!(
+            (1..=100).contains(&symbols.len()),
+            "报价批次应为 1 至 100 只"
+        );
+        for id in symbols {
+            let (code, exchange) = id.split_once('.').context("股票代码缺少交易所")?;
+            symbol(code, exchange)?;
+        }
+        match self.cfg.kind {
+            Kind::Tencent => {
+                let mut rows = symbols
+                    .iter()
+                    .map(|s| directory_row(s.clone(), None))
+                    .collect::<Vec<_>>();
+                rows.sort_by(|a, b| a.symbol.cmp(&b.symbol));
+                tencent::quote_batch(self, &mut rows)?;
+                Ok(rows)
+            }
+            Kind::Eastmoney => eastmoney::quote_batch(self, symbols, date),
+            _ => bail!("该行情源不提供公开批量报价"),
+        }
+    }
+
     pub(super) fn public_universe(&self, progress: Progress<'_>) -> Result<Universe> {
         match self.cfg.kind {
             Kind::Eastmoney => eastmoney::universe(self, progress),

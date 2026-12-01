@@ -1,0 +1,38 @@
+.harness-answer {
+  overflow-wrap: anywhere;
+}
+.harness-answer > * + * {
+  margin-top: 0.5rem;
+}
+.harness-answer :is(p, li) {
+  white-space: pre-line;
+}
+.harness-answer :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1.05em;
+  font-weight: 650;
+}
+.harness-answer :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+.harness-answer ul { list-style: disc; }
+.harness-answer ol { list-style: decimal; }
+.harness-answer table {
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.harness-answer :is(th, td) {
+  border: 1px solid var(--color-slate-700);
+  padding: 0.3em 0.65em;
+  white-space: nowrap;
+}
+.harness-answer th { background: var(--color-slate-800); }
+.harness-answer a { color: var(--color-sky-300); text-decoration: underline; }
+.harness-answer pre {
+  overflow-x: auto;
+  padding: 0.5rem;
+  background: var(--color-slate-900);
+}
+.harness-answer blockquote {
+  border-inline-start: 2px solid var(--color-slate-600);
+  padding-inline-start: 0.75em;
+}

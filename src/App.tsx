@@ -21,6 +21,7 @@ import type {
   MarketRumorItem,
   PageId,
   SectorMomentumItem,
+  SectorSnapshot,
   SemanticEntity,
   ToolTrace,
   TradePlan,
@@ -109,6 +110,7 @@ export default function App() {
         session?: { name: string; description: string; is_active: boolean };
         macro_indices?: MacroIndexQuote[];
         sectors?: SectorMomentumItem[];
+        sector_snapshot?: SectorSnapshot | null;
         rumors?: MarketRumorItem[];
         offline_demo_mode?: boolean;
         preferences?: AppPreferences;

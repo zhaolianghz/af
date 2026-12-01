@@ -1,5 +1,6 @@
 pub mod alert;
 pub mod feed;
+pub(crate) mod flows;
 pub mod hub;
 pub mod indicator;
 pub mod profile;

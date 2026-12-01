@@ -67,7 +67,9 @@ fn key(c: &Config) -> Result<Option<String>> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = c;
+        if !c.kind.is_hithink() {
+            return Ok(None);
+        }
         Ok(std::env::var("HITHINK_FINANCE_API_KEY")
             .ok()
             .filter(|k| !k.trim().is_empty()))

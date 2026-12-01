@@ -24,6 +24,9 @@ describe("Frontend Zustand Workbench Stores", () => {
       activeSymbol: "603728.SH",
       chart: null,
       offlineDemoMode: false,
+      sectorSnapshot: null,
+      sectorLoading: false,
+      sectorError: "",
     });
     useTradeStore.setState({
       alerts: [],
@@ -43,6 +46,22 @@ describe("Frontend Zustand Workbench Stores", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("keeps a dated sector snapshot on failure and coalesces concurrent refreshes", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const snapshot = { as_of: "2026-12-01T15:02:27+08:00", covered: 48, total: 48, rows: [] };
+    mockInvoke.mockResolvedValueOnce({ snapshot });
+    const market = useMarketStore.getState();
+    await Promise.all([market.refreshSectorMomentum(), market.refreshSectorMomentum()]);
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(mockInvoke).toHaveBeenCalledWith("desk_sector_momentum", undefined);
+    mockInvoke.mockRejectedValueOnce(new Error("连接中断"));
+    await market.refreshSectorMomentum();
+    expect(useMarketStore.getState().sectorError).toContain("连接中断");
+    expect(useMarketStore.getState().sectorLoading).toBe(false);
+    market.setBootstrapMarket({ sector_snapshot: { ...snapshot, as_of: "2026-11-30T15:00:00+08:00" } });
+    expect(useMarketStore.getState().sectorSnapshot).toEqual(snapshot);
   });
 
   it("applies streamed quote ticks to both quotes map and active chart header", () => {

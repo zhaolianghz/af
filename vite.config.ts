@@ -39,9 +39,9 @@ export default defineConfig({
             return "vendor-icons";
           }
           if (
-            id.includes("node_modules/react") ||
-            id.includes("node_modules/react-dom") ||
-            id.includes("node_modules/zustand")
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/zustand/")
           ) {
             return "vendor-react";
           }

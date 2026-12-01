@@ -173,8 +173,8 @@ impl<'a> PlanService<'a> {
             self.conn,
             rusqlite::TransactionBehavior::Immediate,
         )?;
-        let id = if plan.id > 0 {
-            let updated = tx.execute(
+        let write = if plan.id > 0 {
+            tx.execute(
                 "UPDATE trade_plans SET
                    account_id = ?1, symbol = ?2, side = ?3, entry_low = ?4, entry_high = ?5,
                    stop_loss = ?6, take_profits_json = ?7, max_risk_amt = ?8, planned_qty = ?9,
@@ -195,9 +195,7 @@ impl<'a> PlanService<'a> {
                     now,
                     plan.id
                 ],
-            )?;
-            anyhow::ensure!(updated == 1, "交易计划不存在");
-            plan.id
+            )
         } else {
             tx.execute(
                 "INSERT INTO trade_plans (account_id, symbol, side, entry_low, entry_high, stop_loss, take_profits_json, max_risk_amt, planned_qty, status, thesis, created_at, updated_at)
@@ -207,7 +205,23 @@ impl<'a> PlanService<'a> {
                     plan.stop_loss, tp_json, plan.max_risk_amt, plan.planned_qty,
                     plan.status, plan.thesis, now, now
                 ],
-            )?;
+            )
+        };
+        match write {
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+            {
+                bail!(
+                    "该账户的 {} 在 ¥{:.2} 已有同方向的激活计划",
+                    plan.symbol,
+                    plan.entry_high
+                )
+            }
+            result => anyhow::ensure!(result? == 1, "交易计划不存在"),
+        }
+        let id = if plan.id > 0 {
+            plan.id
+        } else {
             tx.last_insert_rowid()
         };
         self.sync_alerts(id, plan)?;

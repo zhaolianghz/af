@@ -60,6 +60,25 @@ export interface SectorMomentumItem {
   logic_summary: string;
 }
 
+export interface SectorSnapshot {
+  as_of: string;
+  covered: number;
+  total: number;
+  rows: Array<{
+    code: string;
+    name: string;
+    change_pct: number;
+    five_day_pct: number | null;
+    members: {
+      listed: number;
+      traded: number;
+      advancers: number;
+      decliners: number;
+      leader: { name: string; symbol: string; change_pct: number } | null;
+    } | null;
+  }>;
+}
+
 export interface MarketRumorItem {
   id: string;
   time: string;

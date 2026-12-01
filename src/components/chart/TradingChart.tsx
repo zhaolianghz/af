@@ -362,38 +362,22 @@ export function TradingChart({
     priceLinesRef.current = [];
     if (isMultiStock) return;
 
+    const planLabels = new Set<string>();
+    const addPlanLine = (
+      label: string, price: number, color: string, lineWidth: 1 | 2, lineStyle: LineStyle,
+    ) => {
+      const title = `${label} ${price.toFixed(2)}`;
+      if (planLabels.has(title)) return;
+      planLabels.add(title);
+      priceLinesRef.current.push(
+        cs.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }),
+      );
+    };
     for (const plan of activePlans) {
-      priceLinesRef.current.push(
-        cs.createPriceLine({
-          price: plan.entry_high,
-          color: "#38bdf8",
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: true,
-          title: `计划买点 ${plan.entry_high.toFixed(2)}`,
-        }),
-      );
-      priceLinesRef.current.push(
-        cs.createPriceLine({
-          price: plan.stop_loss,
-          color: "#10b981",
-          lineWidth: 2,
-          lineStyle: LineStyle.Solid,
-          axisLabelVisible: true,
-          title: `止损线 ${plan.stop_loss.toFixed(2)}`,
-        }),
-      );
+      addPlanLine("计划买点", plan.entry_high, "#38bdf8", 1, LineStyle.Dashed);
+      addPlanLine("止损线", plan.stop_loss, "#10b981", 2, LineStyle.Solid);
       for (const tp of plan.take_profits ?? []) {
-        priceLinesRef.current.push(
-          cs.createPriceLine({
-            price: tp.target_price,
-            color: "#f59e0b",
-            lineWidth: 1,
-            lineStyle: LineStyle.Dotted,
-            axisLabelVisible: true,
-            title: `止盈 ${tp.target_price.toFixed(2)}`,
-          }),
-        );
+        addPlanLine("止盈", tp.target_price, "#f59e0b", 1, LineStyle.Dotted);
       }
     }
 

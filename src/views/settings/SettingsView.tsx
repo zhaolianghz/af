@@ -14,6 +14,8 @@ import {
 import { ipcInvoke } from "../../ipc/client";
 import type { AppPreferences, DbStats, JevConfig, LlmConfig, RiskConfig } from "../../ipc/types";
 
+import { MarketSourcesPanel, type MarketSourceView } from "./MarketSourcesPanel";
+
 const DEFAULT_JEV: JevConfig = {
   enabled: false,
   base_url: "https://api.typesafe.ai",
@@ -36,96 +38,10 @@ interface MarketProfileDto {
   is_default: boolean;
 }
 
-interface SourceConfigDto {
-  kind: string;
-  address: string;
-  mcp_profile: string;
-  mcp_auth: string;
-  symbols: string[];
-  adjust: string;
-  time: string;
-}
-
-interface MarketSourceMeta {
-  kind: string;
-  name: string;
-  badge: string;
-  desc: string;
-  needsAddress?: boolean;
-  needsKey?: boolean;
-  supportsFullMarket?: boolean;
-}
-
-const MARKET_SOURCES: MarketSourceMeta[] = [
-  {
-    kind: "tencent",
-    name: "腾讯财经公开行情",
-    badge: "免密公开",
-    desc: "默认推荐 · 无需 Key，支持沪深京全市场快照与日线",
-    supportsFullMarket: true,
-  },
-  {
-    kind: "eastmoney",
-    name: "东方财富公开行情",
-    badge: "免密公开",
-    desc: "无需 Key · 覆盖沪深京全市场 A 股实时行情与日线",
-    supportsFullMarket: true,
-  },
-  {
-    kind: "tdx_mcp",
-    name: "通达信问小达 MCP",
-    badge: "官方 MCP",
-    desc: "支持自然语言问股、全市场筛选与日线数据",
-    needsAddress: true,
-    needsKey: true,
-    supportsFullMarket: true,
-  },
-  {
-    kind: "hithink_mcp",
-    name: "同花顺问财 iFinD MCP",
-    badge: "官方 MCP",
-    desc: "支持估值指标、全市场快照与批量历史日线",
-    needsAddress: true,
-    needsKey: true,
-    supportsFullMarket: true,
-  },
-  {
-    kind: "mcp",
-    name: "自定义 Streamable HTTP MCP",
-    badge: "自定义 MCP",
-    desc: "接入自建或第三方标准 MCP 行情服务",
-    needsAddress: true,
-    needsKey: true,
-    supportsFullMarket: true,
-  },
-  {
-    kind: "http",
-    name: "自定义 HTTP API",
-    badge: "自定义接口",
-    desc: "对接私有 HTTP POST 行情与日历服务",
-    needsAddress: true,
-    needsKey: true,
-  },
-];
-
 export function SettingsView() {
   const [tab, setTab] = useState<"market" | "llm" | "risk" | "storage">("market");
   const [profiles, setProfiles] = useState<MarketProfileDto[]>([]);
-  const [sourceCfg, setSourceCfg] = useState<SourceConfigDto>({
-    kind: "tencent",
-    address: "",
-    mcp_profile: "",
-    mcp_auth: "x_api_key",
-    symbols: [],
-    adjust: "none",
-    time: "16:30:00",
-  });
-  const [symbolsText, setSymbolsText] = useState("");
-  const [sourceKey, setSourceKey] = useState("");
-  const [mcpProfiles, setMcpProfiles] = useState<Array<{ name: string; url?: string }>>([]);
-  const [enabledKinds, setEnabledKinds] = useState<string[]>(["tencent"]);
-  const [expandedKind, setExpandedKind] = useState<string>("tencent");
-
+  const [sourceView, setSourceView] = useState<MarketSourceView | null>(null);
   const [llm, setLlm] = useState<LlmConfig>({
     provider: "deepseek",
     base_url: "https://api.deepseek.com/v1",
@@ -162,30 +78,19 @@ export function SettingsView() {
   const [dbStats, setDbStats] = useState<DbStats | null>(null);
   const [backupPwd, setBackupPwd] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
-  const [testLog, setTestLog] = useState("");
   const [busy, setBusy] = useState(false);
 
   const loadSettings = useCallback(async () => {
     const res = await ipcInvoke<{
       market_profiles: MarketProfileDto[];
-      source_view: {
-        config?: SourceConfigDto;
-        mcpProfiles?: Array<{ name: string; url?: string }>;
-      };
+      source_view: MarketSourceView;
       llm_config: LlmConfig;
       risk_config: RiskConfig;
       preferences?: AppPreferences;
       db_stats: DbStats;
     }>("settings_overview");
     setProfiles(res.market_profiles ?? []);
-    if (res.source_view?.config) {
-      const activeKind = res.source_view.config.kind || "tencent";
-      setSourceCfg(res.source_view.config);
-      setSymbolsText((res.source_view.config.symbols ?? []).join(", "));
-      setExpandedKind(activeKind);
-      setEnabledKinds((prev) => (prev.includes(activeKind) ? prev : [...prev, activeKind]));
-    }
-    setMcpProfiles(res.source_view?.mcpProfiles ?? []);
+    setSourceView(res.source_view);
     setLlm({
       ...res.llm_config,
       jev: { ...DEFAULT_JEV, ...(res.llm_config.jev ?? {}) },
@@ -198,7 +103,7 @@ export function SettingsView() {
   }, []);
 
   useEffect(() => {
-    void loadSettings();
+    void loadSettings().catch((e: unknown) => setStatusMsg(e instanceof Error ? e.message : String(e)));
   }, [loadSettings]);
 
   const jevCfg: JevConfig = { ...DEFAULT_JEV, ...(llm.jev ?? {}) };
@@ -303,105 +208,6 @@ export function SettingsView() {
       const saved = "config" in res && res.config ? res.config : (res as RiskConfig);
       setRisk(saved);
       setStatusMsg("全局风控红线已保存并将立即拦截超限下单");
-    } catch (e) {
-      setStatusMsg(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function toggleCardEnabled(card: MarketSourceMeta) {
-    const isCurrentEnabled = enabledKinds.includes(card.kind);
-    if (isCurrentEnabled) {
-      const remaining = enabledKinds.filter((k) => k !== card.kind);
-      setEnabledKinds(remaining);
-      if (sourceCfg.kind === card.kind && remaining.length > 0) {
-        const fallbackKind = remaining[0];
-        const fallbackMeta = MARKET_SOURCES.find((m) => m.kind === fallbackKind);
-        const nextCfg: SourceConfigDto = { ...sourceCfg, kind: fallbackKind };
-        setSourceCfg(nextCfg);
-        if (fallbackMeta && !fallbackMeta.needsAddress && !fallbackMeta.needsKey) {
-          try {
-            await ipcInvoke("settings_save_market_source", { config: nextCfg, key: null });
-          } catch {
-            // Keep UI state consistent even if background save fails
-          }
-        }
-        setStatusMsg(`已停用「${card.name}」，当前主数据源保持为「${fallbackMeta?.name ?? fallbackKind}」`);
-      } else {
-        setStatusMsg(
-          remaining.length === 0
-            ? `已停用「${card.name}」，请至少启用一个行情源`
-            : `已停用「${card.name}」`,
-        );
-      }
-      return;
-    }
-
-    const nextEnabled = [...enabledKinds, card.kind];
-    setEnabledKinds(nextEnabled);
-    const nextCfg: SourceConfigDto = {
-      ...sourceCfg,
-      kind: card.kind,
-      symbols: symbolsText
-        .split(/[\s,，]+/)
-        .map((s) => s.trim().toUpperCase())
-        .filter(Boolean),
-    };
-    setSourceCfg(nextCfg);
-    setExpandedKind(card.kind);
-    if (!card.needsAddress && !card.needsKey) {
-      setBusy(true);
-      try {
-        await ipcInvoke("settings_save_market_source", {
-          config: nextCfg,
-          key: null,
-        });
-        setStatusMsg(`已启用「${card.name}」并设为主数据源`);
-      } catch (e) {
-        setStatusMsg(e instanceof Error ? e.message : String(e));
-      } finally {
-        setBusy(false);
-      }
-    } else {
-      setStatusMsg(`已启用「${card.name}」，请确认端点或凭证后点击保存`);
-    }
-  }
-
-  async function saveMarketSource(runTest = false) {
-    if (enabledKinds.length === 0) {
-      setStatusMsg("请先启用至少一个行情数据源卡片");
-      return;
-    }
-    setBusy(true);
-    setStatusMsg("");
-    setTestLog("");
-    const cfg: SourceConfigDto = {
-      ...sourceCfg,
-      kind: expandedKind,
-      symbols: symbolsText
-        .split(/[\s,，]+/)
-        .map((s) => s.trim().toUpperCase())
-        .filter(Boolean),
-    };
-    setSourceCfg(cfg);
-    if (!enabledKinds.includes(expandedKind)) {
-      setEnabledKinds([...enabledKinds, expandedKind]);
-    }
-    try {
-      await ipcInvoke("settings_save_market_source", {
-        config: cfg,
-        key: sourceKey.trim() || null,
-      });
-      setSourceKey("");
-      if (runTest) {
-        const res = await ipcInvoke<Record<string, unknown>>("settings_test_market_source", {
-          config: cfg,
-        });
-        setTestLog(JSON.stringify(res, null, 2));
-      }
-      await loadSettings();
-      setStatusMsg(runTest ? "数据源连通测试完成" : "行情数据源设置已保存");
     } catch (e) {
       setStatusMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -560,248 +366,8 @@ export function SettingsView() {
 
       {tab === "market" && (
         <div className="grid grid-cols-12 gap-3">
-          <div className="col-span-12 space-y-3 rounded-xl border border-slate-800 bg-[#111620] p-4 lg:col-span-7">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="font-semibold text-slate-100">行情数据源 & 市场 MCP 适配器</h3>
-                <p className="mt-0.5 text-[11px] text-slate-400">
-                  卡片式独立管理，每个数据源均可单独选择「启用 / 不启用」，点击展开配置参数。
-                </p>
-              </div>
-              <span
-                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                  enabledKinds.length > 0
-                    ? "bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30"
-                    : "bg-slate-800 text-slate-400"
-                }`}
-              >
-                {enabledKinds.length > 0
-                  ? `已启用 ${enabledKinds.length} 个 · 主源：${MARKET_SOURCES.find((m) => m.kind === sourceCfg.kind)?.name ?? sourceCfg.kind}`
-                  : "未启用任何行情源"}
-              </span>
-            </div>
-
-            {/* Card grid */}
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {MARKET_SOURCES.map((card) => {
-                const isEnabled = enabledKinds.includes(card.kind);
-                const isPrimary = isEnabled && sourceCfg.kind === card.kind;
-                const isExpanded = expandedKind === card.kind;
-                return (
-                  <div
-                    key={card.kind}
-                    className={`flex flex-col justify-between rounded-xl border p-3 transition ${
-                      isPrimary
-                        ? "border-amber-500/60 bg-amber-500/[0.06] shadow-sm shadow-amber-500/10"
-                        : isEnabled
-                          ? "border-emerald-500/40 bg-emerald-500/[0.04]"
-                          : "border-slate-800 bg-[#0b0e14] hover:border-slate-700"
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-semibold text-slate-100">{card.name}</span>
-                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                              {card.badge}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                            {card.desc}
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={isEnabled}
-                          disabled={busy}
-                          onClick={() => void toggleCardEnabled(card)}
-                          className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                            isEnabled
-                              ? "bg-emerald-500 text-slate-950 hover:bg-emerald-400"
-                              : "bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200"
-                          }`}
-                        >
-                          {isEnabled ? "已启用" : "未启用"}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="mt-2.5 flex items-center justify-between border-t border-slate-800/80 pt-2 text-[11px]">
-                      <span className="text-slate-500">
-                        {isEnabled
-                          ? symbolsText.trim() === ""
-                            ? "范围：全市场 A 股"
-                            : `范围：${symbolsText.split(/[\s,，]+/).filter(Boolean).length} 只自选`
-                          : "点击右侧开关启用"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setExpandedKind(card.kind)}
-                        className={`rounded px-2 py-0.5 ${
-                          isExpanded
-                            ? "bg-amber-500/20 text-amber-300"
-                            : "text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-                        }`}
-                      >
-                        {isExpanded ? "正在配置" : "配置参数"}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Active / selected card detail panel */}
-            {(() => {
-              const activeCard =
-                MARKET_SOURCES.find((m) => m.kind === expandedKind) ?? MARKET_SOURCES[0];
-              const isCardEnabled = enabledKinds.includes(activeCard.kind);
-              return (
-                <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0b0e14] p-3.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-amber-300">
-                      {activeCard.name} · 参数配置
-                    </span>
-                    <span className="text-[11px] text-slate-500">Kind: {activeCard.kind}</span>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <label className="space-y-1">
-                      <span className="block text-[11px] text-slate-400">复权口径</span>
-                      <select
-                        value={sourceCfg.adjust}
-                        onChange={(e) => setSourceCfg({ ...sourceCfg, adjust: e.target.value })}
-                        className="h-8 w-full rounded border border-slate-700 bg-[#111620] px-2 text-xs"
-                      >
-                        <option value="none">不复权</option>
-                        <option value="forward">前复权</option>
-                        <option value="backward">后复权</option>
-                      </select>
-                    </label>
-
-                    <div className="space-y-1">
-                      <span className="block text-[11px] text-slate-400">当前启用状态</span>
-                      <div className="flex h-8 items-center justify-between rounded border border-slate-800 bg-[#111620] px-2.5">
-                        <span className="text-[11px] text-slate-300">
-                          {isCardEnabled ? "已启用" : "未启用"}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void toggleCardEnabled(activeCard)}
-                          className="text-[11px] text-amber-300 hover:underline"
-                        >
-                          {isCardEnabled ? "停用" : "立即启用"}
-                        </button>
-                      </div>
-                    </div>
-
-                    {activeCard.needsAddress && (
-                      <label className="col-span-2 space-y-1">
-                        <span className="text-[11px] text-slate-400">
-                          端点地址 / 已保存 MCP Profile
-                        </span>
-                        <input
-                          value={sourceCfg.address}
-                          onChange={(e) => setSourceCfg({ ...sourceCfg, address: e.target.value })}
-                          placeholder="https://... (官方 MCP 可留空使用默认端点)"
-                          className="w-full rounded border border-slate-700 bg-[#111620] px-2.5 py-1.5"
-                        />
-                      </label>
-                    )}
-
-                    <div className="col-span-2 space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] text-slate-400">
-                          股票拉取范围 (留空默认拉取全市场所有 A 股)
-                        </span>
-                        <div className="flex gap-1 text-[10px]">
-                          <button
-                            type="button"
-                            onClick={() => setSymbolsText("")}
-                            className={`rounded px-2 py-0.5 ${
-                              symbolsText.trim() === ""
-                                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/50"
-                                : "bg-slate-800 text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            全市场所有股票 (默认)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!symbolsText.trim()) setSymbolsText("000001.SZ, 600519.SH");
-                            }}
-                            className={`rounded px-2 py-0.5 ${
-                              symbolsText.trim() !== ""
-                                ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/50"
-                                : "bg-slate-800 text-slate-400 hover:text-slate-200"
-                            }`}
-                          >
-                            指定股票代码池
-                          </button>
-                        </div>
-                      </div>
-                      <input
-                        value={symbolsText}
-                        onChange={(e) => setSymbolsText(e.target.value)}
-                        placeholder="全市场模式（拉取沪深京全部 A 股 ~5000+ 只）；或输入逗号分隔代码如 000001.SZ, 600519.SH"
-                        className="w-full rounded border border-slate-700 bg-[#111620] px-2.5 py-1.5 placeholder:text-slate-500"
-                      />
-                    </div>
-
-                    {activeCard.needsKey && (
-                      <label className="col-span-2 space-y-1">
-                        <span className="text-[11px] text-slate-400">
-                          Token / API Key (写入系统 Keychain)
-                        </span>
-                        <input
-                          type="password"
-                          value={sourceKey}
-                          onChange={(e) => setSourceKey(e.target.value)}
-                          placeholder="留空则保留现有凭证"
-                          className="w-full rounded border border-slate-700 bg-[#111620] px-2.5 py-1.5"
-                        />
-                      </label>
-                    )}
-                  </div>
-
-                  {mcpProfiles.length > 0 && (
-                    <div className="text-[11px] text-slate-400">
-                      已导入 MCP 配置：{mcpProfiles.map((m) => m.name).join("、")}
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={busy || enabledKinds.length === 0}
-                      onClick={() => void saveMarketSource(false)}
-                      className="rounded bg-amber-500 px-4 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-40"
-                    >
-                      保存行情配置
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy || enabledKinds.length === 0}
-                      onClick={() => void saveMarketSource(true)}
-                      className="flex items-center gap-1 rounded border border-slate-700 px-3 py-1.5 text-slate-200 hover:bg-slate-800 disabled:opacity-40"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      连通性探活 & 同步全市场
-                    </button>
-                  </div>
-
-                  {testLog && (
-                    <pre className="max-h-40 overflow-auto rounded bg-[#111620] p-2 font-mono text-[11px] text-slate-300">
-                      {testLog}
-                    </pre>
-                  )}
-                </div>
-              );
-            })()}
+          <div className="col-span-12 rounded-xl border border-slate-800 bg-[#111620] p-4 lg:col-span-7">
+            {sourceView && <MarketSourcesPanel view={sourceView} onChange={setSourceView} />}
           </div>
 
           <div className="col-span-12 space-y-2.5 rounded-xl border border-slate-800 bg-[#111620] p-4 lg:col-span-5">

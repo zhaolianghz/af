@@ -215,6 +215,7 @@ pub fn run() {
             commands::subscribe_stream,
             commands::desk_bootstrap,
             commands::desk_macro_indices,
+            commands::desk_sector_momentum,
             commands::desk_watchlist_refresh,
             commands::desk_chart,
             commands::desk_search_symbols,

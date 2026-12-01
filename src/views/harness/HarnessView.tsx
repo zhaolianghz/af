@@ -20,6 +20,7 @@ import { useHarnessStore } from "../../stores/harnessStore";
 import { useMarketStore } from "../../stores/marketStore";
 import { useTradeStore } from "../../stores/tradeStore";
 import { ContextComposer } from "../../components/harness/ContextComposer";
+import { HarnessAnswer } from "../../components/harness/HarnessAnswer";
 import { LiveArtifactPane } from "../../components/harness/LiveArtifactPane";
 
 const PHASE_BADGE_MAP: Record<string, string> = {
@@ -331,9 +332,11 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
                     </div>
                   )}
 
-                  <div className="whitespace-pre-wrap leading-relaxed text-slate-200">
-                    {step.content}
-                  </div>
+                  {step.role === "assistant" ? (
+                    <HarnessAnswer content={step.content} />
+                  ) : (
+                    <div className="whitespace-pre-wrap leading-relaxed text-slate-200">{step.content}</div>
+                  )}
                   {(step.evidence_ids.length > 0 || step.artifacts.length > 0) && (
                     <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                       {step.artifacts.map((art, i) => (
