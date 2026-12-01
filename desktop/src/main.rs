@@ -11,10 +11,12 @@
 
 mod agent;
 mod ai;
+mod ai_pick;
 mod backtest;
 mod ipc;
 mod lab;
 mod market;
+mod market_mcp;
 mod mcp_client;
 mod memory;
 mod model;
@@ -49,6 +51,18 @@ struct Request {
     body: Option<Value>,
 }
 
+fn connection_revision<'a>(cfg: &Config, body: &'a Value) -> Result<Option<&'a str>> {
+    if cfg.mcp_profile.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        body["revision"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .context("行情 MCP 配置已更新，请重新发现服务工具")?,
+    ))
+}
+
 fn mcp_command(dir: &Path, store: &Store, req: &Request) -> Result<Value> {
     let body = req.body.as_ref().unwrap_or(&Value::Null);
     if req.action == "mcpDiscover" && body["publicPreset"] == true {
@@ -61,11 +75,11 @@ fn mcp_command(dir: &Path, store: &Store, req: &Request) -> Result<Value> {
     let cfg = store
         .checked_config(Some(expected))?
         .context("请先在行情与调度保存 MCP 行情源")?;
-    cfg.mcp_url().context("已保存的行情源未使用 MCP")?;
+    anyhow::ensure!(cfg.kind.is_mcp(), "已保存的行情源未使用 MCP");
+    let src = source::Source::new_at_checked(&cfg, dir, connection_revision(&cfg, body)?)?;
     if req.action == "mcpDiscover" {
-        return source::Source::for_discovery(&cfg)?.mcp_catalog();
+        return src.mcp_catalog();
     }
-    let src = source::Source::new(&cfg)?;
     match req.action.as_str() {
         "mcpSnapshot" => src.mcp_snapshot(),
         "mcpCall" => {
@@ -78,7 +92,66 @@ fn mcp_command(dir: &Path, store: &Store, req: &Request) -> Result<Value> {
     }
 }
 
+fn market_profiles(dir: &Path, body: &Value, offline: bool) -> Result<Value> {
+    let op = body["op"].as_str().unwrap_or_default();
+    match op {
+        "list" => market_mcp::list(dir),
+        "import" => market_mcp::import(dir, &body["config"]),
+        "discover" | "askTdx" => {
+            let kind = match body["kind"].as_str() {
+                Some("tdx_mcp") => model::Kind::TdxMcp,
+                Some("mcp") => model::Kind::Mcp,
+                Some("hithink_mcp") => model::Kind::HithinkMcp,
+                _ => bail!("请选择行情 MCP 服务类型"),
+            };
+            let cfg = Config {
+                kind,
+                mcp_profile: body["name"].as_str().unwrap_or_default().to_owned(),
+                symbols: Vec::new(),
+                ..Config::default()
+            };
+            anyhow::ensure!(
+                !offline,
+                "离线窗口可以管理配置，请在常规窗口连接实际 MCP 服务"
+            );
+            anyhow::ensure!(
+                cfg.kind != model::Kind::Mcp || !cfg.mcp_profile.is_empty(),
+                "请选择已导入的 MCP 服务"
+            );
+            let src = source::Source::new_at_checked(&cfg, dir, connection_revision(&cfg, body)?)?;
+            if op == "discover" {
+                return src.mcp_catalog();
+            }
+            anyhow::ensure!(cfg.kind == model::Kind::TdxMcp, "请选择通达信问小达 MCP");
+            let question = body["question"].as_str().unwrap_or_default().trim();
+            anyhow::ensure!(
+                !question.is_empty() && question.chars().count() <= 500,
+                "请输入 1 至 500 字的单只证券行情问题"
+            );
+            src.mcp_call(
+                "tdx_wenda_quotes",
+                &json!({"question":question,"range":"AG","page":1,"size":10}),
+            )
+        }
+        _ => bail!("未知的行情 MCP 配置操作"),
+    }
+}
+
 fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
+    if req.action == "mcpProfiles" {
+        let result = market_profiles(dir, req.body.as_ref().unwrap_or(&Value::Null), offline);
+        return Ok(match result {
+            Ok(payload) => json!({"action":"mcpProfiles","id":req.id,"payload":payload}),
+            Err(err) => json!({"action":"mcpProfiles","id":req.id,"error":format!("{err:#}")}),
+        });
+    }
+    if req.action == "aiPick" {
+        let result = ai_pick::call(dir, req.body.as_ref().unwrap_or(&Value::Null), offline);
+        return Ok(match result {
+            Ok(payload) => json!({"action":"aiPick","id":req.id,"payload":payload}),
+            Err(err) => json!({"action":"aiPick","id":req.id,"error":format!("{err:#}")}),
+        });
+    }
     if req.action == "lab" {
         let result = lab::call(dir, req.body.as_ref().context("缺少研究指令")?);
         return Ok(match result {
@@ -116,7 +189,7 @@ fn dispatch(dir: &Path, req: Request, offline: bool) -> Result<Value> {
                 .checked_config(req.config.as_ref())?
                 .context("请先保存行情源")?;
             let now = Utc::now();
-            let src = source::Source::new(&cfg)?;
+            let src = source::Source::new_at(&cfg, dir)?;
             let days = window(
                 &src.calendar(now.with_timezone(&shanghai()).date_naive())?,
                 now,
@@ -244,6 +317,14 @@ fn gui(offline: bool, start_page: &str) -> Result<()> {
                     r#"data-start-page="liveDesk""#,
                     &format!(r#"data-start-page="{start_page}""#),
                 )
+                .replace("<!-- AI_PICK -->", include_str!("ai_pick.html"))
+                .replace("/* AI_PICK_CSS */", include_str!("ai_pick.css"))
+                .replace("// MARKET_PROFILES_JS", include_str!("market_profiles.js"))
+                .replace(
+                    "<!-- MARKET_PROFILES -->",
+                    include_str!("market_profiles.html"),
+                )
+                .replace("// AI_PICK_JS", include_str!("ai_pick.js"))
                 .replace("<!-- RESEARCH -->", include_str!("research.html"))
                 .replace("<!-- STUDIO -->", include_str!("studio.html"))
                 .replace("/* RESEARCH_CSS */", include_str!("research.css"))

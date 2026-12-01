@@ -1,0 +1,13 @@
+root ::= "{" ws "\"status\"" sep (ok | clarify) ws "}"
+ok ::= "\"ok\"" comma "\"filter\"" sep (filter | "null") comma "\"sort\"" sep "[" ws (sort (comma sort){0,2})? ws "]" comma "\"limit\"" sep ("null" | [1-9] [0-9]{0,4})
+clarify ::= "\"clarify\"" comma "\"message\"" sep "\"" char+ "\""
+filter ::= "{" ws (comparison | group) ws "}"
+comparison ::= "\"field\"" sep metric comma "\"op\"" sep ("\"gt\"" | "\"gte\"" | "\"lt\"" | "\"lte\"" | "\"eq\"" | "\"ne\"") comma "\"value\"" sep number
+group ::= ("\"all\"" | "\"any\"") sep "[" ws filter (comma filter)* ws "]"
+sort ::= "{" ws "\"field\"" sep metric comma "\"direction\"" sep ("\"asc\"" | "\"desc\"") ws "}"
+metric ::= "\"" ("last_price" | "price_change" | "price_change_ratio_pct" | "open_price" | "high_price" | "low_price" | "prev_price" | "volume" | "turnover" | "pe_ttm" | "pe_mrq" | "pb_mrq" | "ps_ttm" | "pcf_ttm" | "is_st") "\""
+number ::= "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [-+]? [0-9]+)?
+char ::= [^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+comma ::= ws "," ws
+sep ::= ws ":" ws
+ws ::= [ \t\n\r]{0,8}

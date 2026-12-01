@@ -7,11 +7,15 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     io::{Read, Seek, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 mod hithink_mcp;
+mod public_history;
+mod public_quotes;
+mod tdx_mcp;
 
 const BASE: &str = "https://fuyao.aicubes.cn";
 const SERVICE: &str = "AF Selector · Market Data";
@@ -28,10 +32,17 @@ fn account(c: &Config) -> Cow<'_, str> {
             Cow::Owned(format!("mcp:{mode}:{}", c.address))
         }
         Kind::Http | Kind::Cli => Cow::Borrowed(&c.address),
+        Kind::Eastmoney | Kind::Tencent | Kind::TdxMcp => Cow::Borrowed("public"),
     }
 }
 pub fn store_key(c: &Config, key: &str) -> Result<()> {
-    if !key.is_empty() && c.kind != Kind::Cli {
+    if !key.is_empty()
+        && c.mcp_profile.is_empty()
+        && matches!(
+            c.kind,
+            Kind::Hithink | Kind::HithinkMcp | Kind::Mcp | Kind::Http
+        )
+    {
         security_framework::passwords::set_generic_password(SERVICE, &account(c), key.as_bytes())
             .context("无法保存行情密钥到 macOS 钥匙串")?;
     }
@@ -129,6 +140,8 @@ pub struct Source<'a> {
     agent: ureq::Agent,
     key: Option<String>,
     base: &'a str,
+    profile: Option<Value>,
+    dir: Option<PathBuf>,
 }
 
 pub fn official_public_catalog() -> Result<Value> {
@@ -140,32 +153,62 @@ pub fn official_public_catalog() -> Result<Value> {
 }
 
 impl<'a> Source<'a> {
-    pub fn new(cfg: &'a Config) -> Result<Self> {
-        let source = Self::configured(cfg)?;
-        source.require_market_key()?;
-        Ok(source)
+    pub fn new_at(cfg: &'a Config, dir: &Path) -> Result<Self> {
+        Self::new_at_checked(cfg, dir, None)
     }
-    pub fn for_discovery(cfg: &'a Config) -> Result<Self> {
-        cfg.mcp_url().context("请选择 MCP 行情源")?;
-        Self::configured(cfg)
-    }
-    fn require_market_key(&self) -> Result<()> {
-        ensure!(
-            !self.cfg.kind.is_hithink() || self.key.is_some(),
-            "请在行情源设置里填写同花顺 API Key"
-        );
-        Ok(())
-    }
-    fn configured(cfg: &'a Config) -> Result<Self> {
+    pub fn new_at_checked(cfg: &'a Config, dir: &Path, revision: Option<&str>) -> Result<Self> {
+        if !cfg.mcp_profile.is_empty() {
+            let binding = crate::market_mcp::resolve_checked(dir, &cfg.mcp_profile, revision)?;
+            return Self::from_profile(cfg, dir, binding);
+        }
         if cfg.kind == Kind::Mcp {
             cfg.http_address()?;
         }
-        let key = if cfg.kind == Kind::Cli {
+        let key = if cfg.kind.is_public() || matches!(cfg.kind, Kind::Cli | Kind::TdxMcp) {
             None
         } else {
             key(cfg)?
         };
-        Ok(Self::with_key(cfg, key))
+        let source = Self::with_key(cfg, key);
+        source.require_market_key()?;
+        Ok(source)
+    }
+    pub fn from_profile(cfg: &'a Config, dir: &Path, binding: Value) -> Result<Self> {
+        ensure!(
+            cfg.kind.is_mcp() && !cfg.mcp_profile.is_empty(),
+            "请选择已导入的 MCP 服务"
+        );
+        let mut source = Self::with_key(cfg, None);
+        source.profile = Some(binding);
+        source.dir = Some(dir.to_owned());
+        Ok(source)
+    }
+    fn require_market_key(&self) -> Result<()> {
+        // HTTP MCP authentication is supplied by the connection and enforced by the server.
+        ensure!(
+            self.cfg.kind != Kind::Hithink || self.key.is_some(),
+            "旧版同花顺 REST 连接缺少凭据，请在行情设置切换到同花顺 MCP"
+        );
+        Ok(())
+    }
+    pub fn ai_universe(
+        &self,
+        valuations: bool,
+        progress: &dyn Fn(usize, usize) -> Result<()>,
+    ) -> Result<crate::ai_pick::Universe> {
+        match self.cfg.kind {
+            Kind::Eastmoney | Kind::Tencent => self.public_universe(progress),
+            Kind::TdxMcp => self.tdx_universe(valuations, progress),
+            _ => self.hithink_universe(valuations, progress),
+        }
+    }
+    pub fn cache_id(&self) -> String {
+        let id = self.cfg.source_id();
+        if let Some(profile) = &self.profile {
+            use sha2::{Digest, Sha256};
+            return format!("{id}/{:x}", Sha256::digest(profile.to_string().as_bytes()));
+        }
+        id
     }
     fn with_key(cfg: &'a Config, key: Option<String>) -> Self {
         let agent = ureq::AgentBuilder::new()
@@ -177,6 +220,8 @@ impl<'a> Source<'a> {
             agent,
             key,
             base: BASE,
+            profile: None,
+            dir: None,
         }
     }
     fn http(&self, req: ureq::Request, body: Option<&Value>) -> Result<ureq::Response> {
@@ -219,7 +264,10 @@ impl<'a> Source<'a> {
         }
     }
     pub fn calendar(&self, as_of: Date) -> Result<Vec<Date>> {
-        if self.cfg.mcp_url().is_some() {
+        if self.cfg.kind.is_public() {
+            return self.public_calendar(as_of);
+        }
+        if self.cfg.kind.is_mcp() {
             return self.mcp_calendar(as_of);
         }
         if self.cfg.kind == Kind::Hithink {
@@ -240,7 +288,10 @@ impl<'a> Source<'a> {
         Ok(cal.days)
     }
     pub fn bars(&self, start: Date, end: Date) -> Result<MarketData> {
-        if self.cfg.mcp_url().is_some() {
+        if self.cfg.kind.is_public() {
+            return self.public_bars(start, end);
+        }
+        if self.cfg.kind.is_mcp() {
             return self.mcp_bars(start, end);
         }
         let mut data = MarketData::default();
@@ -432,6 +483,8 @@ mod tests {
             agent: ureq::agent(),
             key: Some("test-only".into()),
             base: &url,
+            profile: None,
+            dir: None,
         };
         assert_eq!(src.calendar(date).unwrap(), vec![date]);
         assert_eq!(
@@ -463,6 +516,8 @@ mod tests {
             agent: ureq::agent(),
             key: None,
             base: BASE,
+            profile: None,
+            dir: None,
         };
         assert_eq!(src.calendar(date).unwrap(), vec![date]);
         assert!(

@@ -10,13 +10,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod universe;
+
 const CALENDAR: &str = "get_a_share_calendar_trading_days";
 const BATCH: &str = "get_a_share_prices_historical_batch";
 const SINGLE: &str = "get_a_share_prices_historical";
 const SNAPSHOT: &str = "get_a_share_prices_snapshot";
 const BATCH_SIZE: usize = 10;
 
-fn advertised<'a>(catalog: &'a Value, name: &str) -> Result<&'a Value> {
+pub(super) fn advertised<'a>(catalog: &'a Value, name: &str) -> Result<&'a Value> {
     catalog["tools"]
         .as_array()
         .context("行情 MCP 缺少工具目录")?
@@ -33,6 +35,8 @@ fn accepts(schema: &Value, value: &Value) -> bool {
         "integer" => value.is_i64() || value.is_u64(),
         "number" => value.is_number(),
         "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
         "null" => value.is_null(),
         _ => false,
     };
@@ -64,7 +68,7 @@ fn accepts(schema: &Value, value: &Value) -> bool {
         })
 }
 
-fn check_arguments(catalog: &Value, name: &str, args: &Value) -> Result<()> {
+pub(super) fn check_arguments(catalog: &Value, name: &str, args: &Value) -> Result<()> {
     let tool = advertised(catalog, name)?;
     let schema = &tool["inputSchema"];
     let args = args.as_object().context("MCP 工具参数需要 JSON 对象")?;
@@ -87,7 +91,7 @@ fn check_arguments(catalog: &Value, name: &str, args: &Value) -> Result<()> {
     Ok(())
 }
 
-fn provider_payload(tool: &str, mut result: Value) -> Result<Value> {
+pub(super) fn provider_payload(tool: &str, mut result: Value) -> Result<Value> {
     if result["isError"] == true {
         // The transport redacts reflected credentials before returning tool content.
         let detail = result["content"]
@@ -373,7 +377,7 @@ fn snapshot_rows(mut payload: Value, symbols: &[String]) -> Result<Vec<Value>> {
 }
 
 impl Source<'_> {
-    fn with_market_session<T>(
+    pub(super) fn with_market_session<T>(
         &self,
         action: impl FnOnce(&mut Session<'_>) -> Result<T>,
     ) -> Result<T> {
@@ -382,19 +386,8 @@ impl Source<'_> {
     }
 
     fn mcp_session<T>(&self, action: impl FnOnce(&mut Session<'_>) -> Result<T>) -> Result<T> {
-        let url = self.cfg.mcp_url().context("请选择 MCP 行情源")?;
-        let mut config = json!({"transport":"http", "url":url, "headers":{}});
-        if let Some(key) = &self.key {
-            if self.cfg.kind == Kind::Mcp && self.cfg.mcp_auth == McpAuth::Bearer {
-                config["headers"]["Authorization"] = json!(format!("Bearer {key}"));
-            } else {
-                config["headers"]["X-api-key"] = json!(key);
-            }
-        }
         let started = Instant::now();
-        with_session(
-            &config,
-            false,
+        self.screen_session(
             &|| {
                 ensure!(
                     started.elapsed() < Duration::from_secs(180),
@@ -406,21 +399,61 @@ impl Source<'_> {
         )
     }
 
+    pub(super) fn screen_session<T>(
+        &self,
+        poll: &dyn Fn() -> Result<()>,
+        action: impl FnOnce(&mut Session<'_>) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(profile) = &self.profile {
+            return with_session(profile, false, poll, action);
+        }
+        let url = self.cfg.mcp_url().context("请选择 MCP 行情源")?;
+        self.mcp_session_at(url, poll, action)
+    }
+
+    fn mcp_session_at<T>(
+        &self,
+        url: &str,
+        poll: &dyn Fn() -> Result<()>,
+        action: impl FnOnce(&mut Session<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut config = json!({"transport":"http", "url":url, "headers":{}});
+        if let Some(key) = &self.key {
+            if self.cfg.kind == Kind::Mcp && self.cfg.mcp_auth == McpAuth::Bearer {
+                config["headers"]["Authorization"] = json!(format!("Bearer {key}"));
+            } else {
+                config["headers"]["X-api-key"] = json!(key);
+            }
+        }
+        with_session(&config, false, poll, action)
+    }
+
     pub fn mcp_catalog(&self) -> Result<Value> {
         let mut catalog = self.mcp_session(|s| s.discover())?;
-        let sample = self.cfg.symbols.get(..1).context("请填写股票池")?;
+        let sample = [self
+            .cfg
+            .symbols
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "000001.SZ".to_owned())];
         let history = [BATCH, SINGLE].iter().any(|tool| {
             check_arguments(
                 &catalog,
                 tool,
-                &history_args(tool, sample, &self.cfg.adjust, 0, 0),
+                &history_args(tool, &sample, &self.cfg.adjust, 0, 0),
             )
             .is_ok()
         });
-        catalog["capabilities"] = json!({
-            "calendar":check_arguments(&catalog, CALENDAR, &json!({})).is_ok(),
-            "history":history,
-            "snapshot":check_arguments(&catalog, SNAPSHOT, &json!({"thscodes":sample.join(",")})).is_ok(),
+        let local = (self.cfg.kind == Kind::TdxMcp)
+            .then(|| super::tdx_mcp::panel_tools(&catalog, &self.cfg.adjust));
+        let universe = check_arguments(&catalog, SNAPSHOT, &json!({"limit":100,"offset":0}))
+            .is_ok()
+            || (local.is_some() && super::tdx_mcp::has_universe_tools(&catalog));
+        let question = advertised(&catalog, "tdx_wenda_quotes").is_ok();
+        catalog["capabilities"] = json!({"universe":universe,"question":question,
+            "calendar":check_arguments(&catalog, CALENDAR, &json!({})).is_ok() || local.as_ref().is_some_and(|p| p.calendar),
+            "history":history || local.as_ref().is_some_and(|p| p.history),
+            "snapshot":check_arguments(&catalog, SNAPSHOT, &json!({"thscodes":sample.join(",")})).is_ok() || local.as_ref().is_some_and(|p| p.snapshot),
         });
         Ok(catalog)
     }
@@ -437,6 +470,11 @@ impl Source<'_> {
         self.with_market_session(|session| {
             let catalog = session.discover()?;
             ensure!(!self.cfg.symbols.is_empty(), "请填写快照股票池");
+            if self.cfg.kind == Kind::TdxMcp
+                && super::tdx_mcp::fixed_pool_tools(&catalog, &self.cfg.adjust)?.snapshot
+            {
+                return super::tdx_mcp::local_snapshot(session, &catalog, &self.cfg.symbols);
+            }
             let mut snapshots = Vec::new();
             for symbols in self.cfg.symbols.chunks(BATCH_SIZE) {
                 let args = json!({"thscodes": symbols.join(",")});
@@ -449,13 +487,25 @@ impl Source<'_> {
     }
 
     pub(super) fn mcp_calendar(&self, as_of: Date) -> Result<Vec<Date>> {
+        Ok(self.mcp_calendar_with_tool(as_of)?.0)
+    }
+
+    pub(crate) fn mcp_calendar_with_tool(&self, as_of: Date) -> Result<(Vec<Date>, &'static str)> {
         self.with_market_session(|session| {
+            let catalog = session.discover()?;
+            if self.cfg.kind == Kind::TdxMcp
+                && super::tdx_mcp::fixed_pool_tools(&catalog, &self.cfg.adjust)?.calendar
+            {
+                let days = super::tdx_mcp::local_calendar(session, &catalog, as_of)?;
+                return Ok((days, super::tdx_mcp::CALENDAR));
+            }
             let args = json!({});
-            check_arguments(&session.discover()?, CALENDAR, &args)?;
-            trading_days(
+            check_arguments(&catalog, CALENDAR, &args)?;
+            let days = trading_days(
                 provider_payload(CALENDAR, session.invoke(CALENDAR, &args)?)?,
                 as_of,
-            )
+            )?;
+            Ok((days, CALENDAR))
         })
     }
 
@@ -479,6 +529,18 @@ impl Source<'_> {
         self.with_market_session(|session| {
             let catalog = session.discover()?;
             let symbols = &self.cfg.symbols;
+            if self.cfg.kind == Kind::TdxMcp
+                && super::tdx_mcp::fixed_pool_tools(&catalog, &self.cfg.adjust)?.history
+            {
+                return super::tdx_mcp::local_bars(
+                    session,
+                    &catalog,
+                    symbols,
+                    &self.cfg.adjust,
+                    start,
+                    end,
+                );
+            }
             let first = symbols.first().context("请填写日线股票池")?;
             let args =
                 |tool, batch: &[String]| history_args(tool, batch, &self.cfg.adjust, from, to);

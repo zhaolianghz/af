@@ -403,6 +403,47 @@ fn test_macro_indices_generation() {
 }
 
 #[test]
+fn test_sector_momentum_and_market_rumors() {
+    use crate::market::{generate_market_rumors, generate_sector_momentum};
+
+    let sectors = generate_sector_momentum();
+    assert!(sectors.len() >= 6);
+
+    let gainers: Vec<_> = sectors.iter().filter(|s| s.direction == "gain").collect();
+    let losers: Vec<_> = sectors.iter().filter(|s| s.direction == "loss").collect();
+    assert!(!gainers.is_empty(), "必须包含领涨题材");
+    assert!(!losers.is_empty(), "必须包含领跌题材");
+
+    // 验证领涨题材包含推荐龙头标的
+    for g in &gainers {
+        assert!(g.chg_5d > 0.0);
+        assert!(!g.key_stock.symbol.is_empty());
+        assert!(!g.key_stock.name.is_empty());
+        assert!(g.key_stock.price > 0.0);
+        assert!(g.key_stock.role_tag.contains("推荐龙头"));
+    }
+
+    // 验证领跌题材包含跌幅最大标的
+    for l in &losers {
+        assert!(l.chg_5d < 0.0);
+        assert!(!l.key_stock.symbol.is_empty());
+        assert!(!l.key_stock.name.is_empty());
+        assert!(l.key_stock.price > 0.0);
+        assert!(l.key_stock.role_tag.contains("跌幅最大"));
+    }
+
+    // 验证小作文包含可靠度与风险提示
+    let rumors = generate_market_rumors();
+    assert!(rumors.len() >= 3);
+    for r in &rumors {
+        assert!(!r.title.is_empty());
+        assert!(!r.reliability.is_empty());
+        assert!(!r.ai_risk_alert.is_empty());
+        assert!(!r.related_symbols.is_empty());
+    }
+}
+
+#[test]
 fn test_three_tier_memory_service() {
     use crate::memory::{EpisodicSnapshot, MemoryService, SemanticEntity};
 

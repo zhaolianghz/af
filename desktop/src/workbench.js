@@ -1,6 +1,9 @@
 const $ = (id) => document.getElementById(id);
 const sources = {
-  hithink: "同花顺 API",
+  eastmoney: "东方财富",
+  tencent: "腾讯财经",
+  tdx_mcp: "通达信 MCP",
+  hithink: "同花顺 API（原有连接）",
   hithink_mcp: "同花顺 MCP",
   mcp: "自定义行情 MCP",
   http: "自定义 HTTP",
@@ -30,6 +33,28 @@ const fmt = (v, digits = 2) =>
 let runAfterSave = false;
 const post = (action, extra = {}) =>
   window.ipc.postMessage(JSON.stringify({ action, ...extra }));
+
+const nativeReplies = new Map();
+let nativeSequence = Date.now() * 1000;
+function nativeRequest(action, op, fields = {}) {
+  const id = ++nativeSequence;
+  return new Promise((resolve, reject) => {
+    nativeReplies.set(id, { action, resolve, reject });
+    try {
+      post(action, { id, body: { ...fields, op } });
+    } catch (e) {
+      nativeReplies.delete(id);
+      reject(e);
+    }
+  });
+}
+function resolveNativeRequest(msg) {
+  const p = nativeReplies.get(msg.id);
+  if (!p || msg.action !== p.action) return;
+  nativeReplies.delete(msg.id);
+  if (msg.error) p.reject(new Error(msg.error));
+  else p.resolve(msg.payload);
+}
 let view,
   enabled = false,
   initialized = false,
@@ -59,7 +84,7 @@ function resetSelection() {
   $("filter").value = "all";
 }
 const pageLabels = {
-  liveDesk: "盯盘与计划", desk: "盘后选股", assistant: "研究助手", skills: "策略中心",
+  liveDesk: "盯盘与计划", desk: "盘后选股", aiPick: "AI 选股", assistant: "研究助手", skills: "策略中心",
   strategy: "策略研究", flows: "工作流", backtest: "组合回测", portfolio: "持仓与成交",
   review: "交易复盘", archive: "任务与档案", library: "数据与股票池", settings: "行情与调度",
 };
@@ -67,7 +92,7 @@ const harnessWorkspace = {
   name: "研究 Harness", pages: ["assistant", "flows", "skills", "strategy", "desk", "library", "archive"],
 };
 const workspaces = [
-  { name: "今日工作台", pages: ["liveDesk", "desk", "assistant"] },
+  { name: "今日工作台", pages: ["liveDesk", "desk", "aiPick", "assistant"] },
   harnessWorkspace,
   { name: "策略与回测", pages: ["skills", "strategy", "flows", "backtest"] },
   { name: "账户账本", pages: ["portfolio"] },
@@ -92,6 +117,7 @@ for (const [id, label] of Object.entries(pageLabels)) {
   button.onclick = () => tab(id);
   routes.set(id, { button, workspace });
 }
+if ($("openAiPick")) $("openAiPick").onclick = () => tab("aiPick");
 function tab(name, workspace) {
   const selected = routes.get(name);
   if (!selected) return;
@@ -111,10 +137,15 @@ function tab(name, workspace) {
     button.setAttribute("aria-current", id === name ? "page" : "false");
   }
   $("location").textContent = selected.button.textContent;
-  $("projectChoice").hidden = ["liveDesk", "portfolio", "review", "settings", "backtest"].includes(name);
+  $("projectChoice").hidden = ["liveDesk", "portfolio", "review", "settings", "backtest", "aiPick"].includes(name);
   $("railSource").hidden = $("projectChoice").hidden;
+  if ($("railPickScope")) $("railPickScope").hidden = name !== "aiPick";
   $("feedback").textContent = "";
   if (name === "desk") render();
+  if (name === "aiPick" && window.aiPick) {
+    aiPick.open();
+    $("pickPrompt")?.focus();
+  }
   if (name === "liveDesk") initLiveDesk().catch(showError);
   if (name === "portfolio") loadPortfolioData().catch(showError);
   if (name === "review") loadReviewData().catch(showError);
@@ -131,19 +162,27 @@ function notice(text, error = false) {
   $("feedback").className = error ? "error" : "";
   $("feedback").textContent = text;
 }
-function marketSourceLabel(kind, address) {
+function marketSourceLabel(kind, address, profile) {
   const name = sources[kind] ?? kind;
-  return kind === "mcp" && address ? name + " · " + address : name;
+  const connection = profile || (kind === "mcp" ? address : "");
+  return connection ? name + " · " + connection : name;
 }
 function isMcpSource(kind) {
-  return kind === "hithink_mcp" || kind === "mcp";
+  return ["hithink_mcp", "tdx_mcp", "mcp"].includes(kind);
+}
+function legacyCustom(kind) {
+  const saved = view?.config;
+  return kind === "mcp" && saved?.kind === kind && !saved.mcp_profile && saved.address;
 }
 function formConfig() {
   const kind = $("kind").value;
+  const profile = isMcpSource(kind) && $("marketProfile") ? $("marketProfile").value : "";
+  const legacy = !profile && legacyCustom(kind);
   return {
     kind,
-    ...(kind === "mcp" ? { mcp_auth: $("mcpAuth").value } : {}),
-    address: $("address").value.trim(),
+    ...(profile ? { mcp_profile: profile } : {}),
+    ...(legacy ? { mcp_auth: view.config.mcp_auth ?? "x_api_key" } : {}),
+    address: legacy || (kind === "http" || kind === "cli" ? $("address").value.trim() : ""),
     symbols: $("symbols").value.split(/[\s,，、]+/).filter(Boolean),
     adjust: $("adjust").value,
     time: $("time").value + ":00",
@@ -153,8 +192,8 @@ function mcpScope(cfg) {
   if (!cfg || !isMcpSource(cfg.kind)) return "";
   const symbols = [...new Set(cfg.symbols.map((s) => s.toUpperCase()))].sort();
   return JSON.stringify([
-    cfg.kind, cfg.kind === "mcp" ? cfg.address : officialMcpAddress,
-    cfg.kind === "mcp" ? (cfg.mcp_auth ?? "x_api_key") : "x_api_key",
+    cfg.kind, cfg.mcp_profile || "", window.marketProfiles?.revision(cfg.mcp_profile) || "", cfg.kind === "mcp" && !cfg.mcp_profile ? cfg.address : "",
+    cfg.kind === "mcp" && !cfg.mcp_profile ? (cfg.mcp_auth ?? "x_api_key") : "",
     symbols, cfg.adjust, cfg.time,
   ]);
 }
@@ -166,7 +205,7 @@ function selectedMcpScope() {
   if (!view || !isMcpSource(kind)) return "";
   const saved = savedMcpScope();
   if (saved && !$("key").value && saved === mcpScope(formConfig())) return saved;
-  return kind === "hithink_mcp" ? publicMcpScope : "";
+  return kind === "hithink_mcp" && !$("marketProfile")?.value ? publicMcpScope : "";
 }
 function mcpStatus(message, error = false) {
   $("mcpStatus").textContent = message;
@@ -190,7 +229,7 @@ function updateMcpPanel() {
   if (!show) return;
   const caps = marketCatalog?.capabilities;
   $("mcpScope").textContent = ready
-    ? "已保存 · " + marketSourceLabel(view.config.kind, view.config.address) +
+    ? "已保存 · " + marketSourceLabel(view.config.kind, view.config.address, view.config.mcp_profile) +
       " · " + view.config.symbols.length + " 只股票 · " + adjustments[view.config.adjust]
     : publicCatalog
       ? "同花顺公开目录 · 无需密钥即可查看工具和参数。保存设置后，行情查询使用账户的相应权限。"
@@ -221,6 +260,9 @@ function request(action, extra = {}) {
       extra = { body: { publicPreset: true } };
     } else {
       extra = { ...extra, config: view.config };
+      if (view.config.mcp_profile) {
+        extra.body = { ...extra.body, revision: (window.marketProfiles || marketProfiles).revision(view.config.mcp_profile) };
+      }
     }
     requestedMcpScope = scope;
     notice("");
@@ -239,34 +281,51 @@ function request(action, extra = {}) {
 }
 function fields() {
   const k = $("kind").value;
-  const officialMcp = k === "hithink_mcp";
-  $("addrRow").hidden = k === "hithink";
-  $("keyRow").hidden = k === "cli";
+  const legacy = legacyCustom(k);
+  const mcpProfile = isMcpSource(k) && !legacy;
+  if ($("marketProfileRow")) $("marketProfileRow").hidden = !mcpProfile;
+  $("addrRow").hidden = ["eastmoney", "tencent", "hithink", "tdx_mcp"].includes(k) || mcpProfile;
+  $("keyRow").hidden = ["eastmoney", "tencent", "cli"].includes(k) || mcpProfile;
+  $("key").disabled = $("keyRow").hidden;
   $("test").textContent = isMcpSource(k) ? "测试盘后筛选数据" : "测试已保存的行情源";
-  $("address").readOnly = officialMcp;
+  $("address").readOnly = k === "hithink_mcp";
   $("address").type = k === "mcp" ? "url" : "text";
-  $("address").required = k === "mcp";
-  if (officialMcp) $("address").value = officialMcpAddress;
+  $("address").required = k === "mcp" && !mcpProfile;
+  if (k === "hithink_mcp") $("address").value = officialMcpAddress;
   $("addrLabel").textContent =
     isMcpSource(k) ? "MCP 服务地址" :
       k === "cli" ? "适配器可执行文件的绝对路径" : "兼容行情协议的 HTTP 地址";
-  $("mcpAddressHint").hidden = k !== "mcp";
-  $("mcpAuthRow").hidden = k !== "mcp";
+  $("mcpAddressHint").hidden = k !== "mcp" || mcpProfile;
+  $("mcpAuthRow").hidden = k !== "mcp" || mcpProfile;
   $("keyLabel").textContent = k === "mcp" && $("mcpAuth").value === "bearer"
     ? "Bearer Token" : "API Key";
-  $("keyHint").textContent = officialMcp || k === "hithink"
+  $("keyHint").textContent = k === "hithink_mcp" || k === "hithink"
     ? "同花顺 API 与官方 MCP 共用同一把 API Key，留空沿用已保存的密钥。"
     : k === "mcp"
       ? "留空沿用此地址和发送方式的已保存凭据。公开服务可不填。"
       : "密钥按服务地址保存在 macOS 钥匙串中。";
   updateMcpPanel();
 }
+function fillMarketProfile(cfg) {
+  if (window.marketProfiles && $("marketProfile")) {
+    marketProfiles.fill($("marketProfile"), cfg?.mcp_profile || "", $("kind").value);
+    if (legacyCustom($("kind").value) && $("marketProfile").options[0])
+      $("marketProfile").options[0].text = "使用已保存的 MCP 连接";
+  }
+}
 $("kind").onchange = () => {
   const kind = $("kind").value;
-  $("address").value = addressDrafts.get(kind) ??
-    (kind === view?.config.kind ? view.config.address : "");
+  const saved = kind === view?.config.kind ? view.config : null;
+  $("address").value = addressDrafts.get(kind) ?? saved?.address ?? "";
   $("key").value = "";
   settingsEdited = true;
+  fillMarketProfile(saved);
+  fields();
+};
+if ($("marketProfileEdit")) $("marketProfileEdit").onclick = () => marketProfiles.open($("kind").value, $("marketProfile"));
+if ($("marketProfile")) $("marketProfile").onchange = () => {
+  settingsEdited = true;
+  if (pending !== "mcpStudy") requestedMcpScope = null;
   fields();
 };
 $("mcpAuth").onchange = () => {
@@ -276,7 +335,7 @@ $("mcpAuth").onchange = () => {
 };
 $("form").addEventListener("input", (e) => {
   settingsEdited = true;
-  if (mcpProgress[pending] && pending !== "mcpStudy" && ["kind", "address", "mcpAuth"].includes(e.target.id))
+  if (mcpProgress[pending] && pending !== "mcpStudy" && ["kind", "address", "marketProfile", "mcpAuth"].includes(e.target.id))
     requestedMcpScope = null;
   if (e.target === $("address")) {
     addressDrafts.set($("kind").value, $("address").value);
@@ -288,7 +347,7 @@ $("form").onsubmit = (e) => {
   e.preventDefault();
   if (pending) return;
   runAfterSave = e.submitter?.id === "saveRun";
-  request("save", { config: formConfig(), key: $("key").value });
+  request("save", { config: formConfig(), key: $("key").disabled ? "" : $("key").value });
 };
 function selectMcpTool(resetArguments) {
   const tool = marketCatalog?.tools.find((item) => item.name === $("mcpTool").value);
@@ -459,7 +518,7 @@ function archive() {
     node(
       b,
       "small",
-      marketSourceLabel(r.source, r.address) +
+      marketSourceLabel(r.source, r.address, r.mcp_profile) +
         " · " +
         adjustments[r.adjust] +
         " · " +
@@ -503,7 +562,7 @@ function render() {
     ? r
       ? labelDataset(r.ctx.dataset)
       : labelDataset(labState?.active.dataset)
-    : marketSourceLabel(r?.source ?? cfg.kind, r ? r.address : cfg.address);
+    : marketSourceLabel(r?.source ?? cfg.kind, r ? r.address : cfg.address, r ? r.mcp_profile : cfg.mcp_profile);
   if (!localDesk) showOnlineSource();
   $("context").textContent = [
     title,
@@ -662,7 +721,7 @@ function detail() {
   $("price").textContent = fmt(m?.close);
   $("chartDate").textContent = r?.day ?? "";
   $("chartSource").hidden = !r || (localDesk && !isMcpSource(r.source));
-  $("chartSource").textContent = r ? marketSourceLabel(r.source, r.address) : "";
+  $("chartSource").textContent = r ? marketSourceLabel(r.source, r.address, r.mcp_profile) : "";
   $("verdict").textContent = statuses[o];
   $("verdict").className = "tag " + (o === "yes" ? "hit" : "");
   const dest = $("conditions");
@@ -895,6 +954,10 @@ function clock() {
 clock();
 setInterval(clock, 30000);
 window.receive = (msg) => {
+  if (["aiPick", "mcpProfiles"].includes(msg.action)) {
+    resolveNativeRequest(msg);
+    return;
+  }
   if (msg.action === "review") {
     if (msg.error) {
       notice(msg.error, true);
@@ -923,6 +986,7 @@ window.receive = (msg) => {
     const previousScope = savedMcpScope();
     const showingSavedMcp = previousScope && selectedMcpScope() === previousScope;
     view = msg.view;
+    if (view.mcpProfiles && window.marketProfiles) marketProfiles.setList(view.mcpProfiles);
     enabled = msg.enabled;
 
     if (activeId == null || activeId === previous) {
@@ -941,10 +1005,12 @@ window.receive = (msg) => {
     const configChanged = JSON.stringify(previousConfig) !== JSON.stringify(view.config);
     if (!initialized || saved || (configChanged && (!settingsEdited || showingSavedMcp))) {
       const cfg = view.config;
+      if (cfg.kind === "hithink" && !$("kind").querySelector('[value="hithink"]'))
+        $("kind").add(new Option(sources.hithink, "hithink"));
       $("kind").value = cfg.kind;
       $("address").value = cfg.address;
       addressDrafts.set(cfg.kind, cfg.address);
-      $("mcpAuth").value = cfg.mcp_auth ?? "x_api_key";
+      fillMarketProfile(cfg);
       $("symbols").value = cfg.symbols.join(", ");
       $("adjust").value = cfg.adjust;
       $("time").value = cfg.time.slice(0, 5);
@@ -1025,6 +1091,9 @@ let activeLiveSymbol = "600519.SH";
 let currentLivePeriod = "1d";
 let activeMacroCategory = "all";
 let cachedMacroIndices = [];
+let activeSectorFilter = "all";
+let cachedSectorMomentum = [];
+let cachedMarketRumors = [];
 
 async function initLiveDesk() {
   await Promise.all([
@@ -1033,8 +1102,152 @@ async function initLiveDesk() {
     loadWatchlistItems(),
     loadAlertEvents(),
     loadMacroIndices(),
+    loadSectorMomentum(),
+    loadMarketRumors(),
   ]);
   renderLiveChart(activeLiveSymbol, currentLivePeriod);
+}
+
+async function loadSectorMomentum() {
+  try {
+    const list = await window.__af_rpc("market.sector.momentum");
+    cachedSectorMomentum = Array.isArray(list) ? list : [];
+    renderSectorMomentum();
+  } catch (err) {
+    console.error("Failed to fetch sector momentum", err);
+  }
+}
+
+function renderSectorMomentum() {
+  const grid = $("sectorMomentumGrid");
+  if (!grid) return;
+  const filtered = activeSectorFilter === "all"
+    ? cachedSectorMomentum
+    : cachedSectorMomentum.filter((s) => s.direction === activeSectorFilter);
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="muted" style="padding:15px; font-size:12px;">暂无该分类题材数据</div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map((item) => {
+    const isGain = item.direction === "gain";
+    const sign5d = item.chg_5d > 0 ? "+" : "";
+    const signToday = item.chg_today > 0 ? "+" : "";
+    const badgeClass = isGain ? "badge-up" : "badge-down";
+    const roleTagClass = isGain ? "leader" : "lagging";
+    const stockSign = item.key_stock.pct_chg > 0 ? "+" : "";
+    const stockChgClass = item.key_stock.pct_chg > 0 ? "up" : "down";
+
+    return `
+      <div class="sector-item-card" data-sector-id="${item.id}" data-direction="${item.direction}" data-symbol="${item.key_stock.symbol}" title="${item.name} · 5日涨跌: ${sign5d}${item.chg_5d.toFixed(2)}% · ${item.logic_summary}">
+        <div class="sector-item-top">
+          <span class="sector-name">${item.name}</span>
+          <div class="sector-rates">
+            <span class="${badgeClass}">5日 ${sign5d}${item.chg_5d.toFixed(2)}%</span>
+            <span class="${item.chg_today >= 0 ? "up" : "down"}">今日 ${signToday}${item.chg_today.toFixed(2)}%</span>
+          </div>
+        </div>
+        <div class="sector-stock-highlight" data-symbol="${item.key_stock.symbol}">
+          <div class="stock-headline">
+            <div>
+              <strong>${item.key_stock.name}</strong> <small class="muted">(${item.key_stock.symbol})</small>
+            </div>
+            <div class="stock-price-meta">
+              <span>¥${item.key_stock.price.toFixed(2)}</span>
+              <span class="${stockChgClass}">${stockSign}${item.key_stock.pct_chg.toFixed(2)}%</span>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="stock-tag-pill ${roleTagClass}">${item.key_stock.role_tag}</span>
+          </div>
+          <div class="stock-reason-text">${item.key_stock.reason}</div>
+        </div>
+        <div class="sector-logic-summary">${item.logic_summary}</div>
+      </div>
+    `;
+  }).join("");
+
+  grid.querySelectorAll(".sector-item-card").forEach((card) => {
+    card.onclick = () => {
+      const sym = card.dataset.symbol;
+      const found = cachedSectorMomentum.find((s) => s.key_stock.symbol === sym);
+      if (found) {
+        notice(`题材【${found.name}】核心标的: ${found.key_stock.name} (${found.key_stock.symbol}) · ${found.key_stock.role_tag} · 报价 ¥${found.key_stock.price.toFixed(2)} (${found.key_stock.pct_chg >= 0 ? "+" : ""}${found.key_stock.pct_chg.toFixed(2)}%)`);
+        const planSym = $("planSymbolInput");
+        if (planSym) planSym.value = found.key_stock.symbol;
+        if (typeof selectLiveSymbol === "function") selectLiveSymbol(found.key_stock.symbol);
+      }
+    };
+  });
+}
+
+async function loadMarketRumors() {
+  try {
+    const list = await window.__af_rpc("market.narratives.rumors");
+    cachedMarketRumors = Array.isArray(list) ? list : [];
+    renderMarketRumors();
+  } catch (err) {
+    console.error("Failed to fetch market rumors", err);
+  }
+}
+
+function renderMarketRumors() {
+  const track = $("marketRumorsTrack");
+  if (!track) return;
+
+  if (!cachedMarketRumors.length) {
+    track.innerHTML = `<div class="muted" style="padding:15px; font-size:12px;">暂无市场热点传闻</div>`;
+    return;
+  }
+
+  if ($("rumorCountBadge")) {
+    $("rumorCountBadge").textContent = `实时追踪 · ${cachedMarketRumors.length} 条核心传闻`;
+  }
+
+  track.innerHTML = cachedMarketRumors.map((item) => {
+    const impactClass = item.impact_type.includes("利好")
+      ? "impact-bull"
+      : (item.impact_type.includes("利空") ? "impact-bear" : "impact-neutral");
+
+    const symbolChips = item.related_symbols.map((sym) => {
+      return `<span class="rumor-symbol-chip" data-symbol="${sym}" title="点击联动标的 ${sym}">${sym}</span>`;
+    }).join("");
+
+    return `
+      <div class="rumor-item-card" data-rumor-id="${item.id}">
+        <div class="rumor-meta-row">
+          <div class="rumor-left-meta">
+            <span class="rumor-time">🕒 ${item.time}</span>
+            <span class="rumor-sector-tag">${item.sector}</span>
+            <span class="rumor-impact-tag ${impactClass}">${item.impact_type}</span>
+          </div>
+          <span class="rumor-rel-badge">可靠度: ${item.reliability}</span>
+        </div>
+        <div class="rumor-title-text">${item.title}</div>
+        <div class="rumor-content-text">${item.content}</div>
+        <div class="rumor-stocks-bar">
+          <span class="muted">关联标的:</span>
+          ${symbolChips}
+        </div>
+        <div class="rumor-risk-alert">
+          <span>🛡️</span>
+          <div><strong>AI 研判与风控提示:</strong> ${item.ai_risk_alert}</div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  track.querySelectorAll(".rumor-symbol-chip").forEach((chip) => {
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      const sym = chip.dataset.symbol;
+      notice(`小作文关联标的: ${sym} 已带入盯盘与交易计划`);
+      const planSym = $("planSymbolInput");
+      if (planSym) planSym.value = sym;
+      if (typeof selectLiveSymbol === "function") selectLiveSymbol(sym);
+    };
+  });
 }
 
 async function loadMacroIndices() {
@@ -2397,6 +2610,15 @@ function bindLiveDeskEvents() {
       btn.classList.add("active");
       activeMacroCategory = btn.dataset.cat;
       renderMacroIndices();
+    };
+  });
+
+  document.querySelectorAll(".momentum-filter-pills .pill-btn").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll(".momentum-filter-pills .pill-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      activeSectorFilter = btn.dataset.dir;
+      renderSectorMomentum();
     };
   });
 }

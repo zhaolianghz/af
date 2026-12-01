@@ -490,18 +490,23 @@ fn reflected_secrets_are_scrubbed_after_pagination_and_tool_calls() {
             }
             _ => Reply::result(
                 req,
-                json!({"content":[{"type":"text","text":"bearer fixture-bearer"}],
+                json!({"content":[{"type":"text","text":"bearer fixture-bearer and fixture-cookie"}],
                 "isError":true,"structuredContent":{"echo fixture-token":[19.5,"fixture-bearer"]}}),
             ),
         }
     });
     let mut config = fixture.config();
     config["headers"]["Authorization"] = json!("Bearer fixture-bearer");
+    config["headers"]["Cookie"] = json!("session=fixture-cookie; tick=fixture-long-id");
     with_session(&config, false, &|| Ok(()), |session| {
         let catalog = session.discover()?;
         let result = session.invoke("quote", &json!({}))?;
         for visible in [catalog.to_string(), result.to_string()] {
-            assert!(!visible.contains("fixture-token") && !visible.contains("fixture-bearer"));
+            assert!(
+                !visible.contains("fixture-token")
+                    && !visible.contains("fixture-bearer")
+                    && !visible.contains("fixture-cookie")
+            );
         }
         assert_eq!(result["structuredContent"]["echo [已隐藏]"][0], 19.5);
         Ok(())
@@ -838,4 +843,224 @@ fn modern_partial_outcomes_do_not_repeat_calls_or_resume_with_get() {
         2
     );
     assert!(requests.iter().all(|r| r.verb == "POST"));
+}
+
+fn local_fixture(dir: &std::path::Path, mode: &str) -> Value {
+    let fixture = dir.join("server.py");
+    std::fs::write(&fixture, r#"
+import json, os, sys
+root = os.getcwd()
+mode = os.environ['MODE']
+secret = os.environ['MARKET_FIXTURE_TOKEN']
+assert sys.argv[1:] == ['--token=fixture-secret-argument', '$(never-interpreted)']
+def send(v):
+    print(json.dumps(v, separators=(',', ':')), flush=True)
+def note(name, value):
+    with open(os.path.join(root, name), 'w') as f: f.write(str(value))
+note('pid', os.getpid())
+if mode == 'wrapper':
+    import subprocess, time
+    subprocess.Popen([sys.executable,'-c', """
+import os, signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open('descendant', 'w') as f: f.write(str(os.getpid()))
+time.sleep(4)
+"""], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    while not os.path.exists('descendant'): time.sleep(0.005)
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, ident = msg.get('method'), msg.get('id')
+    if method is None: continue
+    if method == 'notifications/cancelled':
+        note('cancelled', msg['params']['requestId'])
+        continue
+    if method == 'notifications/initialized': continue
+    def respond(result):
+        if mode == 'modern': result['resultType'] = 'complete'
+        send(dict(jsonrpc='2.0', id=ident, result=result))
+    if method == 'server/discover':
+        if mode == 'silent': continue
+        if mode == 'modern':
+            respond(dict(supportedVersions=['2026-07-28'], capabilities={'tools': {}},
+                _meta={'io.modelcontextprotocol/serverInfo': {'name':'fixture','version':'3'}}))
+        else:
+            send(dict(jsonrpc='2.0', id=ident, error=dict(code=-32602, message='pre-init '+secret)))
+    elif method == 'initialize':
+        if mode == 'silent':
+            send(dict(jsonrpc='2.0',id=0,error=dict(code=-32601,message='late probe reply')))
+        respond(dict(protocolVersion='2025-06-18', capabilities={'tools':{}}, serverInfo={
+            'name':'fixture','version':'1','echo':secret}))
+    elif method == 'tools/list':
+        if 'cursor' not in msg['params']:
+            respond(dict(tools=[], nextCursor=secret))
+        else:
+            assert msg['params']['cursor'] == secret
+            respond(dict(tools=[dict(name='quote',inputSchema={'type':'object'},description=secret)]))
+    elif method == 'tools/call':
+        if mode == 'stall':
+            note('in-call', ident)
+            continue
+        if mode == 'oversize':
+            sys.stdout.write(' ' * (9 * 1024 * 1024))
+            sys.stdout.flush()
+            continue
+        if mode != 'modern':
+            send(dict(jsonrpc='2.0',id='peer-9',method='ping'))
+        send(dict(jsonrpc='2.0', method='notifications/progress', params={'progress':10}))
+        respond(dict(content=[{'type':'text', 'text':'echo ' + secret + ' fixture-secret-argument'}],
+            structuredContent={'last':12.8, 'symbol':msg['params']['arguments'].get('symbol')}))
+"#).unwrap();
+    json!({"transport":"stdio","command":"/usr/bin/python3",
+      "cwd":dir,"args":[fixture,"--token=fixture-secret-argument","$(never-interpreted)"],
+      "env":{"MODE":mode,"MARKET_FIXTURE_TOKEN":"fixture-stdio-private-token","PYTHONUNBUFFERED":"1"}})
+}
+
+#[test]
+fn stdio_handles_both_protocol_eras_pagination_and_direct_argument_passing() {
+    for mode in ["legacy", "modern", "silent"] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = local_fixture(dir.path(), mode);
+        with_session(&config, false, &|| Ok(()), |s| {
+            let catalog = s.discover()?;
+            assert_eq!(catalog["tools"][0]["name"], "quote");
+            assert_eq!(
+                catalog["protocol_version"],
+                if mode == "modern" {
+                    modern::VERSION
+                } else {
+                    "2025-06-18"
+                }
+            );
+            let result = s.invoke("quote", &json!({"symbol":"000001"}))?;
+            assert_eq!(
+                result["structuredContent"],
+                json!({"last":12.8,"symbol":"000001"})
+            );
+            for shown in [catalog.to_string(), result.to_string()] {
+                assert!(
+                    !shown.contains("fixture-stdio-private-token")
+                        && !shown.contains("fixture-secret-argument")
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn stdio_releases_descendants_when_a_package_runner_exits_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = local_fixture(dir.path(), "wrapper");
+    with_session(&config, false, &|| Ok(()), |s| s.discover()).unwrap();
+    let pid = std::fs::read_to_string(dir.path().join("descendant"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+}
+
+#[test]
+fn stdio_cancellation_closes_and_reaps_the_process_and_input_has_a_byte_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = local_fixture(dir.path(), "stall");
+    assert!(with_session(&config, true, &|| Ok(()), |s| s.discover()).is_err());
+    assert!(!dir.path().join("pid").exists());
+    let failure = with_session(
+        &config,
+        false,
+        &|| {
+            ensure!(!dir.path().join("in-call").exists(), "fixture cancelled");
+            Ok(())
+        },
+        |s| s.invoke("quote", &json!({})),
+    )
+    .unwrap_err();
+    assert_eq!(failure.to_string(), "fixture cancelled");
+    assert_eq!(
+        std::fs::read(dir.path().join("cancelled")).unwrap(),
+        std::fs::read(dir.path().join("in-call")).unwrap()
+    );
+    let pid = std::fs::read_to_string(dir.path().join("pid"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    let config = local_fixture(dir.path(), "oversize");
+    let e = with_session(&config, false, &|| Ok(()), |s| {
+        s.invoke("quote", &json!({}))
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("上限"));
+}
+
+#[test]
+fn http_query_tokens_are_redacted_when_a_provider_reflects_them() {
+    let fixture = Fixture::new(|req| {
+        Reply::initialize(req,false).unwrap_or_else(||
+        Reply::result(req,json!({"content":[{"type":"text","text":"fixture/query-token fixture%2Fquery-token"}]})))
+    });
+    let config =
+        json!({"transport":"http","url":format!("{}?ticket=fixture%2Fquery-token",fixture.url)});
+    let result = with_session(&config, false, &|| Ok(()), |s| {
+        s.invoke("quote", &json!({}))
+    })
+    .unwrap();
+    assert_eq!(result["content"][0]["text"], "[已隐藏] [已隐藏]");
+}
+
+#[test]
+fn public_http_versions_and_routing_parameters_preserve_stock_data_in_both_result_formats() {
+    let row = json!({
+        "symbol":"000001.SZ", "market":"SZ", "latest":11.01, "count":1, "volume":7, "version":"1",
+        "time":"2026-11-21T11:01:01+08:00", "priceText":"11.01",
+        "receipt":"fixture-real-ticket / 7"
+    });
+    let wire = row.clone();
+    let fixture =
+        Fixture::new(move |req| {
+            Reply::initialize(req,false).unwrap_or_else(||{
+        assert_eq!(req.headers["x-client-version"],"1");
+        Reply::result(req,json!({
+            "structuredContent":wire,
+            "content":[{"type":"text","text":serde_json::to_string_pretty(&wire).unwrap()}]
+        }))
+    })
+        });
+    let config = json!({"transport":"http","url":format!("{}?version=1&market=SZ&ticket=fixture-real-ticket",fixture.url),
+        "headers":{"X-Client-Version":"1", "X-Api-Key":"7"}});
+    let result = with_session(&config, false, &|| Ok(()), |s| {
+        s.invoke("quote", &json!({}))
+    })
+    .unwrap();
+    let mut expected = row;
+    expected["receipt"] = json!("[已隐藏] / [已隐藏]");
+    assert_eq!(result["structuredContent"], expected);
+    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, expected);
+}
+
+#[test]
+fn importing_a_named_loopback_endpoint_is_inert_until_its_selected_session_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(|req| {
+        Reply::initialize(req, false).unwrap_or_else(|| Reply::result(req, json!({"tools":[]})))
+    });
+    let shown = crate::market_mcp::import(
+        dir.path(),
+        &json!({"mcpServers":{
+            "loopback":{"type":"http","url":fixture.url}
+        }}),
+    )
+    .unwrap();
+    assert_eq!(shown[0]["name"], "loopback");
+    assert_eq!(shown[0]["transport"], "http");
+    assert!(shown[0]["revision"].as_str().is_some_and(|s| !s.is_empty()));
+    let config = crate::market_mcp::resolve(dir.path(), "loopback").unwrap();
+    assert!(fixture.requests().is_empty());
+    assert_eq!(
+        with_session(&config, false, &|| Ok(()), |s| s.discover()).unwrap()["tools"],
+        json!([])
+    );
+    assert_eq!(fixture.requests().len(), 4);
 }

@@ -13,6 +13,29 @@ async function exercise(page) {
   assert.equal(await loc("macroIndicesTrack").locator('[data-symbol="BTCUSDT"]').isVisible(), true);
   assert.equal(await loc("macroIndicesTrack").locator('[data-symbol="N225"]').isVisible(), true);
   assert.equal(await loc("macroIndicesTrack").locator('[data-symbol="KOSPI"]').isVisible(), true);
+
+  await loc("sectorNarrativesSection").waitFor({ state: "visible" });
+  await expect.poll(async () => await loc("sectorMomentumGrid").locator(".sector-item-card").count()).toBeGreaterThanOrEqual(6);
+  assert.equal((await loc("sectorMomentumGrid").locator('.stock-tag-pill:has-text("推荐龙头")').count()) >= 1, true);
+  assert.equal((await loc("sectorMomentumGrid").locator('.stock-tag-pill:has-text("跌幅最大")').count()) >= 1, true);
+
+  // Filter 领涨
+  await loc("sectorTabGain").click();
+  await expect.poll(async () => await loc("sectorMomentumGrid").locator('.sector-item-card[data-direction="gain"]').count()).toBeGreaterThanOrEqual(3);
+  assert.equal(await loc("sectorMomentumGrid").locator('.sector-item-card[data-direction="loss"]').count(), 0);
+
+  // Filter 领跌
+  await loc("sectorTabLoss").click();
+  await expect.poll(async () => await loc("sectorMomentumGrid").locator('.sector-item-card[data-direction="loss"]').count()).toBeGreaterThanOrEqual(3);
+  assert.equal(await loc("sectorMomentumGrid").locator('.sector-item-card[data-direction="gain"]').count(), 0);
+
+  // Restore All
+  await loc("sectorTabAll").click();
+
+  // Verify Rumors
+  await expect.poll(async () => await loc("marketRumorsTrack").locator(".rumor-item-card").count()).toBeGreaterThanOrEqual(3);
+  assert.equal((await loc("marketRumorsTrack").locator(".rumor-risk-alert").count()) >= 3, true);
+
   const harness = loc("workspaceNav").getByRole("button", { name: "研究 Harness", exact: true });
   await harness.click();
   const pages = ["assistant", "flows", "skills", "strategy", "desk", "library", "archive"];

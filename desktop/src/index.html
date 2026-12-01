@@ -12,6 +12,7 @@
       /* WORKBENCH_CSS */
       /* RESEARCH_CSS */
       /* STUDIO_CSS */
+      /* AI_PICK_CSS */
     </style>
   </head>
   <body data-start-page="liveDesk">
@@ -24,7 +25,7 @@
       <div class="railbottom">
         <span class="led"></span>本地工作区<small id="railSource"
           >正在读取本地项目</small
-        >
+        ><small id="railPickScope" hidden>沪深北 · 全 A 股</small>
       </div>
     </aside>
     <main>
@@ -47,7 +48,8 @@
           </div>
           <div class="actions">
             <button id="mode">导入我的日线</button
-            ><button id="run" class="primary">运行筛选</button>
+            ><button id="run">运行筛选</button>
+            <button id="openAiPick" class="primary">AI 选股</button>
           </div>
         </div>
         <div id="status" role="status"></div>
@@ -143,6 +145,7 @@
           <div id="changeScope" aria-live="polite"></div>
         </article>
       </section>
+      <!-- AI_PICK -->
       <!-- RESEARCH -->
       <!-- STUDIO -->
       <section id="archive" hidden>
@@ -161,16 +164,20 @@
             <h2>行情源</h2>
             <label for="kind">接入方式</label
             ><select id="kind">
-              <option value="hithink_mcp">同花顺 MCP · A 股行情</option>
-              <option value="hithink">同花顺 · 官方 API</option>
-              <option value="mcp">自定义行情 MCP</option>
+              <optgroup label="内置行情"><option value="eastmoney">东方财富</option><option value="tencent" selected>腾讯财经</option></optgroup>
+              <optgroup label="MCP 连接"><option value="hithink_mcp">同花顺 MCP</option><option value="tdx_mcp">通达信 MCP</option>
+              <option value="mcp">其他行情 MCP</option></optgroup>
               <option value="http">自定义 HTTP</option>
               <option value="cli">本机 CLI 适配器</option>
             </select>
-            <div id="addrRow">
+            <div id="addrRow" hidden>
               <label for="address" id="addrLabel">服务地址</label
               ><input id="address" spellcheck="false" />
               <small id="mcpAddressHint" hidden>支持 HTTPS 和本机回环 HTTP 地址。</small>
+            </div>
+            <div id="marketProfileRow" hidden>
+              <label for="marketProfile">MCP 服务连接</label><select id="marketProfile"></select>
+              <button id="marketProfileEdit" type="button">管理 MCP 配置</button>
             </div>
             <div id="mcpAuthRow" hidden>
               <label for="mcpAuth">凭据发送方式</label>
@@ -179,7 +186,7 @@
                 <option value="bearer">Authorization · Bearer Token</option>
               </select>
             </div>
-            <div id="keyRow">
+            <div id="keyRow" hidden>
               <label for="key" id="keyLabel">API Key</label
               ><input
                 id="key"
@@ -348,6 +355,43 @@
           </div>
           <div class="macro-indices-track" id="macroIndicesTrack">
             <div class="muted" style="padding:10px 14px; font-size:12px;">正在加载全球主流股指与加密资产行情…</div>
+          </div>
+        </div>
+
+        <!-- Sector Momentum & Market Rumors / Narratives Section -->
+        <div class="sector-narratives-container" id="sectorNarrativesSection">
+          <!-- Left/Top: 5-Day Sector Momentum Board -->
+          <div class="sector-momentum-card">
+            <div class="card-head">
+              <div class="head-title-wrap">
+                <span class="icon-flame" aria-hidden="true">🔥</span>
+                <strong>近 5 日核心题材强弱榜</strong>
+                <small class="muted">动量主线 · 领涨标榜推荐龙头 / 领跌警示跌幅最大</small>
+              </div>
+              <div class="momentum-filter-pills" role="tablist" aria-label="题材筛选">
+                <button class="pill-btn active" id="sectorTabAll" data-dir="all">全部题材</button>
+                <button class="pill-btn" id="sectorTabGain" data-dir="gain">🔥 5日领涨 (含推荐龙头)</button>
+                <button class="pill-btn" id="sectorTabLoss" data-dir="loss">📉 5日领跌 (含跌幅最大)</button>
+              </div>
+            </div>
+            <div class="sector-grid" id="sectorMomentumGrid">
+              <div class="muted" style="padding:15px; font-size:12px;">正在加载近5日题材动量及龙头/下杀个股数据…</div>
+            </div>
+          </div>
+
+          <!-- Right/Bottom: Recent Rumors & Narratives Stream (小作文与突发热点流) -->
+          <div class="market-rumors-card">
+            <div class="card-head">
+              <div class="head-title-wrap">
+                <span class="icon-news" aria-hidden="true">📰</span>
+                <strong>近期热点与舆情“小作文”追踪</strong>
+                <small class="muted">传闻脉络 · 智能风险研判 · 关联个股联动</small>
+              </div>
+              <span class="badge badge-accent" id="rumorCountBadge">实时追踪 · 4 条核心传闻</span>
+            </div>
+            <div class="rumors-stream-track" id="marketRumorsTrack">
+              <div class="muted" style="padding:15px; font-size:12px;">正在监测全网市场热点与小作文异动…</div>
+            </div>
           </div>
         </div>
 
@@ -893,11 +937,14 @@
 
       <p id="feedback" role="status" aria-live="polite"></p>
     </main>
+    <!-- MARKET_PROFILES -->
     <script>
       // WORKBENCH_JS
       // RESEARCH_JS
       // SKILLS_JS
       // STUDIO_JS
+      // MARKET_PROFILES_JS
+      // AI_PICK_JS
     </script>
   </body>
 </html>

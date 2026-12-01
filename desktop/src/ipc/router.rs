@@ -271,6 +271,14 @@ impl RpcRouter {
                     let quotes = crate::market::profile::generate_macro_indices();
                     return Ok(serde_json::to_value(quotes)?);
                 }
+                "market.sector.momentum" => {
+                    let items = crate::market::sector::generate_sector_momentum();
+                    return Ok(serde_json::to_value(items)?);
+                }
+                "market.narratives.rumors" => {
+                    let rumors = crate::market::sector::generate_market_rumors();
+                    return Ok(serde_json::to_value(rumors)?);
+                }
                 _ => bail!("未知行情操作: {}", op),
             }
         }

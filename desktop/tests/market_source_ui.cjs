@@ -9,14 +9,13 @@ const { expect } = require(require.resolve("@playwright/test", {
 const { run, openPage } = require("./desktop_ui.cjs");
 
 async function exercise(page, lab) {
-  await openPage(page, "desk");
   const loc = (id) => page.locator("#" + id);
   const click = (id) => loc(id).click();
-  const official = "https://fuyao.aicubes.cn/mcp/a-share";
   const local = "http://127.0.0.1:17233/market";
   const quoteTime = "2026-11-20T15:00:00+08:00";
   const customTool = "lookup_fixture_symbol";
   const rawName = "<b>行情样本</b>";
+  await openPage(page, "desk");
   await loc("verdict").getByText("入选", { exact: true }).waitFor();
   const state = await page.evaluate(() => structuredClone(view));
   const replies = (action, extra = {}) => ({ action, view: state, enabled: false, ...extra });
@@ -36,16 +35,18 @@ async function exercise(page, lab) {
     if (publicCatalog) {
       assert.deepEqual(req, { action: "mcpDiscover", body: { publicPreset: true } });
     } else if (action.startsWith("mcp") || action === "test" || action === "tick") {
+      if (req.config?.mcp_profile && action.startsWith("mcp")) assert.equal(req.body.revision, profiles.find(p => p.name === req.config.mcp_profile)?.revision);
       assert.ok(req.config, "Market actions must identify the saved configuration");
       if (!isDeepStrictEqual(req.config, state.config)) {
         conflicts++;
         return replies(action, { error: "行情设置已更新。" });
       }
-      assert.deepEqual(Object.keys(req).sort(), action === "mcpCall"
+      assert.deepEqual(Object.keys(req).sort(), action === "mcpCall" || (state.config.mcp_profile && action.startsWith("mcp"))
         ? ["action", "body", "config"] : ["action", "config"]);
     }
     if (action === "save") {
       assert.equal(req.key, "");
+      state.mcpProfiles = profiles;
       state.configured = true;
       state.config = { ...req.config, symbols: [...new Set(req.config.symbols)].sort() };
       return replies(action, { notice: "设置已保存" });
@@ -92,7 +93,7 @@ async function exercise(page, lab) {
     const original = window.ipc.postMessage.bind(window.ipc);
     window.ipc.postMessage = (raw) => {
       const req = JSON.parse(raw);
-      if (req.op) return original(raw);
+      if (req.op || ["lab", "mcpProfiles"].includes(req.action)) return original(raw);
       window.marketFixture(req).then(window.receive, (error) =>
         window.receive({ action: req.action, error: error.message }));
     };
@@ -102,9 +103,16 @@ async function exercise(page, lab) {
   const contains = (id, text) => expect.poll(() => loc(id).textContent()).toContain(text);
 
   await openPage(page, "settings");
+  assert.equal(await loc("kind").inputValue(), "tencent");
+  for (const kind of ["tencent", "eastmoney"]) {
+    await loc("kind").selectOption(kind);
+    assert.equal(await loc("keyRow").isHidden(), true);
+    assert.equal(await loc("marketProfileRow").isHidden(), true);
+  }
   await loc("kind").selectOption("hithink_mcp");
-  assert.equal(await loc("address").inputValue(), official);
-  assert.equal(await loc("address").isEditable(), false);
+  assert.equal(await loc("addrRow").isHidden(), true);
+  assert.equal(await loc("marketProfileRow").isVisible(), true);
+  assert.equal(await loc("keyRow").isHidden(), true);
   assert.equal(await loc("key").inputValue(), "");
   await checkEnabled("mcpDiscover", true);
   await checkEnabled("mcpSnapshot", false);
@@ -117,7 +125,6 @@ async function exercise(page, lab) {
   resumePublic();
   await checkEnabled("mcpDiscover", true);
   assert.equal(await loc("mcpCatalog").isHidden(), true, "Discard a result from the previous selection");
-  await loc("key").fill("unsaved draft");
   await click("mcpDiscover");
   await contains("mcpStatus", "公开目录列出 4 个工具");
   await contains("mcpScope", "无需密钥");
@@ -126,10 +133,9 @@ async function exercise(page, lab) {
   await contains("mcpSchema", "symbol");
   assert.equal(await loc("mcpInvocation").isHidden(), true);
   await checkEnabled("mcpCall", false);
-  assert.equal(await loc("key").inputValue(), "unsaved draft");
+  assert.equal(await loc("key").isDisabled(), true);
   assert.equal(state.configured, false);
   assert.deepEqual(requests.map((req) => req.action), ["mcpDiscover", "mcpDiscover"]);
-  await loc("key").fill("");
   await click("save");
   await checkEnabled("mcpDiscover", true);
   assert.equal(await loc("mcpCatalog").isHidden(), true, "A public catalog must not enable saved tool calls");
@@ -192,18 +198,19 @@ async function exercise(page, lab) {
   await contains("archives", "同花顺 MCP");
   await openPage(page, "settings");
   await loc("kind").selectOption("mcp");
-  assert.equal(await loc("address").isEditable(), true);
-  await loc("key").fill("unsaved draft");
-  await loc("address").fill(local);
-  assert.equal(await loc("key").inputValue(), "");
-  await loc("key").fill("unsaved draft");
-  await loc("mcpAuth").selectOption("bearer");
-  assert.equal(await loc("key").inputValue(), "");
-  await contains("keyLabel", "Bearer Token");
+  assert.equal(await loc("keyRow").isHidden(), true);
+  await click("marketProfileEdit");
+  await checkEnabled("profileImport", true);
+  await loc("profileJson").fill(JSON.stringify({mcpServers:{
+    "本机行情":{url:local}, "备用行情":{url:local + "/next"}
+  }}));
+  await click("profileImport");
+  await expect.poll(() => loc("profileChoice").inputValue()).toBe("本机行情");
+  await click("profileUse");
   await checkEnabled("mcpDiscover", false);
   await click("save");
   await checkEnabled("mcpDiscover", true);
-  assert.equal(state.config.mcp_auth, "bearer");
+  assert.equal(state.config.mcp_profile, "本机行情");
   const resumeSnapshot = pauseMarket("mcpSnapshot");
   await click("mcpSnapshot");
   await loc("kind").selectOption("hithink_mcp");
@@ -212,15 +219,30 @@ async function exercise(page, lab) {
   assert.equal(await loc("mcpQuotes").isHidden(), true);
   assert.equal(await loc("mcpQuoteTable").locator("tbody tr").count(), 0);
   await loc("kind").selectOption("mcp");
-  await loc("mcpAuth").selectOption("x_api_key");
+  await loc("marketProfile").selectOption("备用行情");
   await checkEnabled("mcpDiscover", false);
-  await loc("mcpAuth").selectOption("bearer");
+  await loc("marketProfile").selectOption("本机行情");
   await click("mcpDiscover");
   await contains("mcpStatus", "已发现 1 个工具");
   assert.equal(await loc("mcpCapabilities").getByText("未发现对应工具").count(), 3);
   await checkEnabled("mcpSnapshot", false);
   await checkEnabled("mcpStudy", false);
   await checkEnabled("mcpCall", true);
+  const oldRevision = profiles.find(p => p.name === "本机行情").revision;
+  await click("marketProfileEdit");
+  await checkEnabled("profileProbe", true);
+  await loc("profileImportPanel").locator("summary").click();
+  await loc("profileJson").fill(JSON.stringify({mcpServers:{"本机行情":{url:local + "/updated"}}}));
+  await click("profileImport");
+  await contains("profileStatus", "已导入");
+  state.mcpProfiles = profiles;
+  await click("profileUse");
+  assert.notEqual(profiles.find(p => p.name === "本机行情").revision, oldRevision);
+  assert.equal(await loc("mcpCatalog").isHidden(), true);
+  await checkEnabled("mcpCall", false);
+  await click("mcpDiscover");
+  await contains("mcpStatus", "已发现 1 个工具");
+  assert.equal(requests.filter(r => r.action === "mcpDiscover").at(-1).body.revision, profiles.find(p => p.name === "本机行情").revision);
   await contains("test", "测试盘后筛选数据");
   await click("test");
   await contains("feedback", "筛选数据测试完成");
@@ -228,25 +250,25 @@ async function exercise(page, lab) {
   assert.equal(await loc("mcpPanel").isHidden(), true);
   await contains("test", "测试已保存的行情源");
   await loc("kind").selectOption("mcp");
-  assert.equal(await loc("address").inputValue(), local);
+  assert.equal(await loc("marketProfile").inputValue(), "本机行情");
   assert.equal(await loc("key").inputValue(), "");
   // Change the persisted source between rendering and a worker processing the request.
-  const newAddress = local + "/next";
-  state.config = { ...state.config, address: newAddress };
+  const newProfile = "备用行情";
+  state.config = { ...state.config, mcp_profile: newProfile };
   await click("mcpDiscover");
   await contains("mcpStatus", "可重新发现行情工具");
-  assert.equal(await loc("address").inputValue(), newAddress);
+  assert.equal(await loc("marketProfile").inputValue(), newProfile);
   assert.equal(await loc("mcpCatalog").isHidden(), true);
   await click("mcpDiscover");
   await contains("mcpStatus", "已发现 1 个工具");
   const resumeConflict = pauseMarket("mcpDiscover");
   await click("mcpDiscover");
   await loc("symbols").fill("600000.SH");
-  state.config = { ...state.config, address: local };
+  state.config = { ...state.config, mcp_profile: "本机行情" };
   resumeConflict();
   await contains("feedback", "表单保留了编辑内容");
   assert.equal(await loc("symbols").inputValue(), "600000.SH");
-  assert.equal(await loc("address").inputValue(), newAddress);
+  assert.equal(await loc("marketProfile").inputValue(), newProfile);
   await checkEnabled("mcpDiscover", false);
   assert.equal(conflicts, 2);
   await loc("kind").selectOption("hithink_mcp");
@@ -280,4 +302,14 @@ async function exercise(page, lab) {
   return { marketFixtureActions: requests.map((req) => req.action), nativeProjectSelection: true };
 }
 
-run(exercise).catch((error) => { console.error(error); process.exitCode = 1; });
+let profiles = [], nextRevision = 0;
+async function mcpProfiles({body}) {
+  if (body.op === "import") {
+    const index = new Map(profiles.map(p => [p.name,p]));
+    for (const name of Object.keys(body.config.mcpServers))
+      index.set(name, {name, transport:"http", revision:"revision-" + (++nextRevision)});
+    profiles = [...index.values()];
+  } else assert.equal(body.op, "list");
+  return profiles;
+}
+run(exercise, {mcpProfiles}).catch((error) => { console.error(error); process.exitCode = 1; });

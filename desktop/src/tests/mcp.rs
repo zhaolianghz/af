@@ -40,12 +40,23 @@ fn market_mcp_selects_with_history_then_replays_the_frozen_project_without_a_ser
     let temp = tempdir().unwrap();
     let dir = temp.path();
     let (server, endpoint) = fixture(dir);
-    let cfg = json!({"kind":"mcp","address":endpoint,"adjust":"none","time":"16:30:00",
+    let imported = dispatch(
+        dir,
+        serde_json::from_value(json!({"action":"mcpProfiles","id":2,"body":{
+            "op":"import","config":{"mcpServers":{"测试服务":{"url":endpoint}}}
+        }}))
+        .unwrap(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(imported["payload"][0]["name"], "测试服务");
+    let cfg = json!({"kind":"mcp","address":"","mcp_profile":"测试服务","adjust":"none","time":"16:30:00",
         "symbols":["600519.SH","000001.SZ"]});
     let save = serde_json::from_value(json!({"action":"save","config":cfg})).unwrap();
     let saved = dispatch(dir, save, false).unwrap();
     let cfg = &saved["view"]["config"];
-    let ipc = |action: &str, body: Value, offline: bool| {
+    let ipc = |action: &str, mut body: Value, offline: bool| {
+        body["revision"] = imported["payload"][0]["revision"].clone();
         let req: Request =
             serde_json::from_value(json!({"action":action,"config":cfg,"body":body})).unwrap();
         dispatch(dir, req, offline)
@@ -76,7 +87,7 @@ fn market_mcp_selects_with_history_then_replays_the_frozen_project_without_a_ser
     assert_eq!(catalog["mcp"]["tools"].as_array().unwrap().len(), 4);
     assert_eq!(
         catalog["mcp"]["capabilities"],
-        json!({"calendar":true,"history":true,"snapshot":true})
+        json!({"calendar":true,"history":true,"snapshot":true,"universe":true,"question":false})
     );
     let market = ipc("mcpSnapshot", Value::Null, false).unwrap();
     assert_eq!(market["mcp"]["snapshots"][0]["price"], 13.25);
@@ -94,8 +105,8 @@ fn market_mcp_selects_with_history_then_replays_the_frozen_project_without_a_ser
     let runs = ipc("tick", Value::Null, false).unwrap();
     let run = &runs["view"]["runs"][0];
     assert_eq!(run["source"], "mcp");
-    assert_eq!(run["address"], endpoint);
-    assert_eq!(run["endpoint"], endpoint);
+    assert_eq!(run["mcp_profile"], "测试服务");
+    assert!(run["endpoint"].is_null());
     assert_eq!(run["history_tool"], "get_a_share_prices_historical_batch");
     assert_eq!(run["picks"][0]["symbol"], "600519.SH");
     assert_eq!(run["picks"][0]["close"], 13.0);
@@ -113,11 +124,24 @@ fn market_mcp_selects_with_history_then_replays_the_frozen_project_without_a_ser
     let days = dataset["days"].as_array().unwrap();
     assert_eq!(days.len(), 60);
     assert_eq!(dataset["source"], "mcp");
-    assert_eq!(dataset["endpoint"], endpoint);
+    assert_eq!(dataset["mcp_profile"], "测试服务");
+    assert!(dataset["endpoint"].is_null());
     assert_eq!(dataset["coverage"]["valid"], 120);
     assert_eq!(dataset["ohlc"], true);
     assert_eq!(project["dataset"], dataset["id"]);
     assert_ne!(project["id"], before["active"]["id"]);
+    crate::market_mcp::import(
+        dir,
+        &json!({"mcpServers":{"测试服务":{"url":"https://unavailable.example.invalid/mcp"}}}),
+    )
+    .unwrap();
+    let stale_call = ipc(
+        "mcpCall",
+        json!({"tool":"lookup_fixture_symbol","arguments":{"symbol":"600519.SH"}}),
+        false,
+    )
+    .unwrap_err();
+    assert!(format!("{stale_call:#}").contains("配置"), "{stale_call:#}");
     drop(server);
 
     let end = days.last().unwrap();
@@ -174,7 +198,7 @@ fn discover_official_public_market_tools_before_configuring_a_key() {
     }
     assert_eq!(
         catalog["capabilities"],
-        json!({"calendar":true,"history":true,"snapshot":true})
+        json!({"calendar":true,"history":true,"snapshot":true,"universe":true,"question":false})
     );
     assert!(
         crate::store::Store::open(dir.path())
