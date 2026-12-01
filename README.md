@@ -1,42 +1,50 @@
-# AF Selector v2.0
+# AF Selector
 
-AF Selector 是基于 **Tauri 2 + React 19 + Lightweight Charts v5 + Dockview v8 + Rust + SQLite** 的本地优先、AI 原生 A 股研究与交易工作台。
+AF Selector 是一款在 Mac 上运行的 A 股研究桌面应用。你可以用它了解市场和板块资金流向、比较个股、制定带价格预警的交易计划，再用模拟盘和成交账本复盘。行情和研究记录保存在本机 SQLite 中。桌面界面使用 React，行情查询、策略执行和存储由 Tauri 2 内的 Rust 程序负责。
 
-## 核心特性
+## 可以用它做什么
 
-1. **今日盯盘 (Desk)**：多面板可拖拽布局（`Dockview`）+ 金融级 K 线（`Lightweight Charts v5`），支持 `1m/5m/15m/60m/1d/1w` 周期切换、自选池、盘前/盘中/盘后自适应模式、多策略共振叠加、交易计划风险定仓卡片、模拟盘快速下单及 `AlertEngine → EventRouter → Watcher` 去抖盯盘异动归因。
-2. **选股 Harness**：统一研究工作台，`@股票池` / `@技能` / `全市场 AI 选股` 三栖研究上下文，150ms 节流实时工具轨迹，右侧 `Live Artifact` 实时预览候选明细、证据 K 线、A/B 回测净值对比，并支持一键将研究沉淀固化为零 Token 定时运行的标准 `.skill` 策略包。
-3. **技能市场 (Skills)**：兼容 `SKILL.md` + 声明式 `rule.dsl.json` + `params.schema.json`，内置 9 个离线可直接试跑的心法 Skill，具备 5 关静态安全沙箱验证、外部分享包 `.skill` ZIP 导入（`unverified` 本地试跑晋升门禁）与导出、衍生 Fork 及每日 16:30 零 Token 定时调度。
-4. **账本与风控 (Portfolio)**：模拟盘 / 实盘手工记账双账户模式，严格遵循 A 股 `T+1` 冻结、100 股整手、过户费与印花税核算、券商交割单 CSV 幂等导入、`RiskEngine` 红线拦截与组合级策略回测。
-5. **复盘与记忆 (Review & Memory)**：每日盘后复盘（对比计划与成交遵从度）、AI Reviewer 认知反思草稿，以及基于 SQLite FTS5 全文检索的三层结构化交易记忆（Episodic 复盘 / Semantic 个股档案 / Procedural 纪律规则 + 提案确认）。
-6. **系统设置 (Settings)**：跨市场框架（CN_A / HK / US / JP / KR / CRYPTO）、多行情数据源与问财/问小达 MCP 适配器（私钥安全存入 macOS Keychain）、分层 LLM 网关（强/快模型路由、月度 Token 熔断与离线降级）以及双 SQLite 隔离与 AES-256-GCM 加密备份恢复。
+| 我想做什么 | 在哪里操作 |
+| --- | --- |
+| 看自选股 K 线，设置买入、止损和止盈预警 | 在「今日盯盘」选股，在右侧激活交易计划。价格触发后，在 K 线下方的「盯盘事件」查看记录。 |
+| 查资金流向，找出板块里涨幅或净流入居前的股票 | 在「选股 Harness」提问，例如“有色金属板块哪几只领涨？”。还可以追问“这几只各主动买入了多少手？”，核对日期、来源和样本覆盖。 |
+| 重复执行一套选股条件 | 在「技能市场」试跑策略，在「定时任务」配置执行时间。 |
+| 跟踪一笔交易从计划到成交的结果 | 在「账本与风控」查看模拟交易或导入券商交割单，再到「复盘与记忆」对照计划和实际成交。 |
 
-## 从旧版 dev 升级
+## 从源码启动
 
-首次启动会将旧会话导入「选股 Harness」。在「技能市场 → 旧版工作流」可查看已发布版本、历史运行和节点证据，并按原始快照重跑。迁机时请复制整个应用数据目录，保留 `research.sqlite` 和 `reports/`。设置中的 `.afbak` 备份只包含 `workbench.sqlite`。
-
-## 快速开始
-
-在 macOS 上安装好 Node.js 22.12+ 与 Rust 1.94+ 工具链后，从仓库根目录运行：
+在 macOS 上准备 Git、Xcode Command Line Tools、Node.js 22（22.12 或更高的 22.x 版本，含 npm）和 Rust 1.94 或更高版本（含 Cargo）。首次安装 Apple 命令行工具可运行 `xcode-select --install`。 [Tauri 环境准备](https://v2.tauri.app/start/prerequisites/)
 
 ```sh
+git clone https://github.com/zhaolianghz/af.git
+cd af
 npm ci
 make dev
 ```
 
-常用验证与打包命令：
+看到 **AF Selector** 桌面窗口即已启动。`make dev` 会同时启动前端开发服务和 Rust 客户端，默认开发端口为 `1420`。后续启动时在仓库根目录运行 `make dev` 即可。在终端按 `Ctrl+C` 结束开发进程。
+
+### 第一次使用
+
+1. 打开「系统设置中心 → 行情源 & 跨市场框架」，选择要使用的行情服务并测试连接。可以同时启用多个来源。部分数据取决于供应商权限和交易日。
+2. 打开「今日盯盘」添加自选股，或进入「选股 Harness」查询板块和个股。要使用在线模型对话，在「系统设置中心 → AI LLM 网关 & 预算」配置服务地址、模型和所需的 API Key。
+
+## 安装和部署
+
+日常使用时，把桌面应用安装到 Mac 即可。SQLite 随应用运行，无需另行部署数据库服务。以下打包命令都在完成 `npm ci` 后，从仓库根目录执行。
+
+### 本机安装
 
 ```sh
-make check   # Rust fmt + clippy (-D warnings) + TypeScript + Vite build
-make test    # cargo test --locked + Vitest
-make build   # 构建本机测试用的 macOS .app 和 .dmg，验证应用的 ad-hoc 签名
+make build
+open "src-tauri/target/release/bundle/macos/AF Selector.app"
 ```
 
-## macOS 打包与分发
+`make build` 生成使用临时签名（ad-hoc）的应用和本机测试用的 DMG。第二行直接打开构建好的应用。要安装到“应用程序”，打开 `src-tauri/target/release/bundle/dmg/` 下的 DMG，将 **AF Selector.app** 拖入“应用程序”，以后可从访达启动。
 
-`make build` 对整个应用包做 ad-hoc 签名，随后只读挂载 DMG，分别校验独立应用和映像内应用的资源签名，并比对可执行文件。默认产物位于 `src-tauri/target/release/bundle/macos/` 和 `src-tauri/target/release/bundle/dmg/`。这些产物用于本机测试。通过浏览器下载到其他 Mac 时，Gatekeeper 会按未经公证的软件处理。
+### 分发给其他 Mac 用户
 
-面向其他用户分发时，先在构建机的已解锁钥匙串中安装 **Developer ID Application** 证书及私钥，用 `security find-identity -v -p codesigning` 查看证书全名。公证可使用同一团队已有的 `notarytool` 钥匙串配置。如果用 Apple ID 建立配置，可运行 `xcrun notarytool store-credentials af-notary`，按提示输入账号、团队 ID 和应用专用密码。参见 [Tauri macOS 签名说明](https://v2.tauri.app/distribute/sign/macos/)。
+在构建机的钥匙串中安装 **Developer ID Application** 证书及私钥，并配置同一 Apple 团队的公证凭据。可用 `security find-identity -v -p codesigning` 查看证书全名，用 `xcrun notarytool store-credentials af-notary` 创建公证配置。
 
 ```sh
 export APPLE_SIGNING_IDENTITY='Developer ID Application: Your Organization (TEAMID)'
@@ -44,6 +52,35 @@ export APPLE_NOTARY_PROFILE='af-notary'
 make release-macos
 ```
 
-使用 App Store Connect 团队 API 密钥的构建机也可以取消设置 `APPLE_NOTARY_PROFILE`，提供 `APPLE_API_KEY`（Key ID）、`APPLE_API_ISSUER`（Issuer ID）和 `APPLE_API_KEY_PATH`（仓库外的私钥 `.p8` 文件路径）。
+将示例身份替换为证书全名。脚本会签名、公证并校验应用和 DMG，通过后把可分发的安装包写入 `src-tauri/target/release/bundle/distribution/`。收件人只需打开 DMG 并将应用拖入“应用程序”。
 
-`make release-macos` 在编译前检查签名身份并向 Apple 验证公证凭据。Tauri 启用 Hardened Runtime 并对应用签名。脚本提交应用公证，将 Apple 的票据装订到应用，再把它复制进 DMG。DMG 也使用 Developer ID 签名，提交公证并装订票据。只有独立应用、映像内应用和 DMG 均通过签名、票据及 Gatekeeper 验证后，脚本才将 DMG 放入 `src-tauri/target/release/bundle/distribution/` 供分发。参见 [Apple 的 macOS 公证文档](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)。
+构建机也可以使用 App Store Connect 团队 API 密钥。在这种情况下，取消设置 `APPLE_NOTARY_PROFILE`，改为提供 `APPLE_API_KEY`、`APPLE_API_ISSUER` 和指向仓库外私钥文件的 `APPLE_API_KEY_PATH`。 [打包脚本](./scripts/package-macos.sh) · [Apple 公证文档](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
+## 本地数据、备份和升级
+
+默认数据目录为 `~/Library/Application Support/AF Selector/`，可用环境变量 `AF_DESKTOP_HOME` 指定其他目录。「系统设置中心 → 双 SQLite & 加密备份」生成的 `.afbak` 只备份工作台数据库 `workbench.sqlite`。迁机时先退出应用，再复制整个数据目录，以保留行情库、旧版研究库 `research.sqlite` 和 `reports/`。
+
+从旧版 `dev` 升级时，首次启动会将旧会话导入「选股 Harness」。已发布的工作流、历史运行和节点证据可在「技能市场 → 旧版工作流」查看。
+
+## 开发验证
+
+```sh
+rustup component add rustfmt clippy
+make check
+make test
+```
+
+`make check` 检查 Rust 格式、运行 Clippy，并做 TypeScript 检查和前端构建。`make test` 运行 Rust 和前端测试。 [Makefile](./Makefile)
+
+## 开源协议
+
+项目从首次提交起就声明采用 **`Apache-2.0 OR AGPL-3.0-or-later`**。使用者可以任选其一。仓库中的 `LICENSE-AGPL-3.0` 对应第二种选择，两种授权覆盖同一份项目代码。这包括桌面界面、Rust 后端、Harness 和仓库内的策略实现。 [项目授权声明](./LICENSE) · [最初的许可证说明](https://github.com/zhaolianghz/af/blob/e2b9041f085112f5913beedc008dc33c8094d25a/README.md#13-license)
+
+| 按标准条款选择 | 对二次开发意味着什么 |
+| --- | --- |
+| Apache-2.0 | 允许商用和闭源分发修改版。再分发时应随附许可证，保留适用的版权和署名通知，并标明改动过的文件。 [Apache 官方条款](https://www.apache.org/licenses/LICENSE-2.0) · [项目 NOTICE](./NOTICE) |
+| AGPL-3.0-or-later | 仅在自己电脑上修改并使用，可以保留修改。分发二进制时须按协议向接收者提供对应源码或有效的获取途径。修改后通过网络让用户交互时，第 13 条要求向这些用户显著提供免费获取该版本对应源码的方式。 [AGPL 标准条款](https://opensource.org/license/agpl-3.0) |
+
+用户的持仓、交割单、聊天记录、API 密钥和签名私钥属于使用数据或凭据，无须随源码公开。第三方行情数据、在线模型服务以及各项依赖分别适用其提供方的授权。
+
+**许可证副本说明。** 仓库所附文本与发布方标准原文存在措辞差异，其中包括 Apache 第 6、9 条和 AGPL 第 13 条。上表概述的是标准条款。 [仓库所附 Apache 文本](./LICENSE) · [仓库所附 AGPL 文本](./LICENSE-AGPL-3.0)
