@@ -1,0 +1,43 @@
+{
+  "dsl_version": "1.0",
+  "timeframe": "1d",
+  "universe_filters": {
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "exclude_limit_up_one_tick": true,
+    "min_listed_days": 60
+  },
+  "entry_rule": {
+    "all": [
+      {
+        "op": "gt",
+        "left": { "indicator": "sma", "field": "close", "window": { "param": "fast_ma" } },
+        "right": { "indicator": "sma", "field": "close", "window": { "param": "mid_ma" } }
+      },
+      {
+        "op": "gt",
+        "left": { "indicator": "sma", "field": "close", "window": { "param": "mid_ma" } },
+        "right": { "indicator": "sma", "field": "close", "window": { "param": "slow_ma" } }
+      },
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": { "indicator": "sma", "field": "close", "window": { "param": "fast_ma" } }
+      },
+      {
+        "op": "gte",
+        "left": { "indicator": "vol_ratio", "window": 5 },
+        "right": { "param": "vol_ratio_min" }
+      }
+    ]
+  },
+  "rank_by": {
+    "direction": "desc",
+    "expr": { "indicator": "vol_ratio", "window": 5 }
+  },
+  "evidence_fields": {
+    "ma5": { "indicator": "sma", "field": "close", "window": { "param": "fast_ma" } },
+    "ma20": { "indicator": "sma", "field": "close", "window": { "param": "slow_ma" } },
+    "vol_ratio": { "indicator": "vol_ratio", "window": 5 }
+  }
+}

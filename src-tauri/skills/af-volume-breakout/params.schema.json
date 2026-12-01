@@ -1,0 +1,41 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "breakout_window": {
+      "label": "突破回看天数 (N)",
+      "type": "integer",
+      "default": 20,
+      "min": 5,
+      "max": 120
+    },
+    "vol_window": {
+      "label": "均量基准天数 (M)",
+      "type": "integer",
+      "default": 5,
+      "min": 3,
+      "max": 60
+    },
+    "vol_multiplier": {
+      "label": "最小放量倍数 (K)",
+      "type": "number",
+      "default": 2.0,
+      "min": 1.1,
+      "max": 10.0,
+      "step": 0.1
+    },
+    "turnover_min": {
+      "label": "最小换手率 (%)",
+      "type": "number",
+      "default": 2.0,
+      "min": 0.0,
+      "max": 50.0
+    },
+    "turnover_max": {
+      "label": "最大换手率 (%)",
+      "type": "number",
+      "default": 15.0,
+      "min": 1.0,
+      "max": 100.0
+    }
+  }
+}

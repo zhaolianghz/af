@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "high_window": { "label": "阶段新高回看期", "type": "integer", "default": 55, "min": 20, "max": 120 },
+    "support_ma": { "label": "支撑均线周期", "type": "integer", "default": 10, "min": 5, "max": 30 }
+  }
+}

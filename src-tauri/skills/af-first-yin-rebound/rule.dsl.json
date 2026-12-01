@@ -1,0 +1,42 @@
+{
+  "dsl_version": "1.0",
+  "timeframe": "1d",
+  "universe_filters": {
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "exclude_limit_up_one_tick": true,
+    "min_listed_days": 60
+  },
+  "entry_rule": {
+    "all": [
+      {
+        "op": "gte",
+        "left": { "indicator": "ret_n", "window": 5, "offset": 1 },
+        "right": { "param": "min_5d_gain" }
+      },
+      {
+        "op": "lt",
+        "left": { "field": "close", "offset": 1 },
+        "right": { "field": "open", "offset": 1 }
+      },
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": { "field": "open", "offset": 0 }
+      },
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": { "field": "high", "offset": 1 }
+      }
+    ]
+  },
+  "rank_by": {
+    "direction": "desc",
+    "expr": { "indicator": "ret_n", "window": 5, "offset": 1 }
+  },
+  "evidence_fields": {
+    "prior_5d_ret": { "indicator": "ret_n", "window": 5, "offset": 1 },
+    "today_pct": { "field": "pct_chg", "offset": 0 }
+  }
+}

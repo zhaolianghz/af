@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-if ! git diff --cached --quiet -- desktop/src desktop/Cargo.toml desktop/Cargo.lock; then
+if ! git diff --cached --quiet -- src src-tauri package.json package-lock.json tsconfig.json vite.config.ts index.html; then
     make check
 fi

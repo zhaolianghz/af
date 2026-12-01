@@ -1,0 +1,97 @@
+{
+  "dsl_version": "1.0",
+  "timeframe": "1d",
+  "universe_filters": {
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "exclude_limit_up_one_tick": true,
+    "min_listed_days": 60
+  },
+  "entry_rule": {
+    "all": [
+      {
+        "op": "gt",
+        "left": {
+          "indicator": "sma",
+          "field": "close",
+          "window": { "param": "trend_window" },
+          "offset": 1
+        },
+        "right": {
+          "indicator": "sma",
+          "field": "close",
+          "window": { "param": "trend_window" },
+          "offset": 6
+        }
+      },
+      {
+        "op": "lt",
+        "left": { "field": "close", "offset": 1 },
+        "right": { "field": "close", "offset": 2 }
+      },
+      {
+        "op": "lte",
+        "left": { "field": "volume", "offset": 1 },
+        "right": {
+          "math": "mul",
+          "args": [
+            {
+              "indicator": "sma",
+              "field": "volume",
+              "window": 5,
+              "exclude_current": true,
+              "offset": 1
+            },
+            { "param": "vol_shrink_ratio" }
+          ]
+        }
+      },
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": {
+          "indicator": "sma",
+          "field": "close",
+          "window": { "param": "short_window" },
+          "offset": 0
+        }
+      },
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": { "field": "close", "offset": 1 }
+      }
+    ]
+  },
+  "rank_by": {
+    "direction": "asc",
+    "expr": {
+      "math": "div",
+      "args": [
+        { "field": "volume", "offset": 1 },
+        {
+          "indicator": "sma",
+          "field": "volume",
+          "window": 5,
+          "exclude_current": true,
+          "offset": 1
+        }
+      ]
+    }
+  },
+  "evidence_fields": {
+    "ma20_slope": {
+      "math": "sub",
+      "args": [
+        { "indicator": "sma", "field": "close", "window": { "param": "trend_window" }, "offset": 1 },
+        { "indicator": "sma", "field": "close", "window": { "param": "trend_window" }, "offset": 6 }
+      ]
+    },
+    "ma5": {
+      "indicator": "sma",
+      "field": "close",
+      "window": { "param": "short_window" },
+      "offset": 0
+    }
+  }
+}

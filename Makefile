@@ -1,14 +1,25 @@
-.PHONY: run build test check
+.PHONY: run dev build release-macos test check fmt
 
 run:
-	cd desktop && cargo run --locked
+	npm run tauri dev
+
+dev:
+	npm run tauri dev
 
 build:
-	./desktop/bundle.sh
+	bash scripts/package-macos.sh local
+
+release-macos:
+	bash scripts/package-macos.sh release
 
 test:
-	cd desktop && cargo test --locked
+	cargo test --manifest-path src-tauri/Cargo.toml --locked
+	npm test
 
 check:
-	cd desktop && cargo fmt --check
-	cd desktop && cargo clippy --locked --all-targets -- -D warnings
+	cargo fmt --manifest-path src-tauri/Cargo.toml --check
+	cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
+	npm run build
+
+fmt:
+	cargo fmt --manifest-path src-tauri/Cargo.toml

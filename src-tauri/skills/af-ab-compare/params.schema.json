@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "compare_window": { "label": "对照基准周期", "type": "integer", "default": 20, "min": 5, "max": 120 }
+  }
+}

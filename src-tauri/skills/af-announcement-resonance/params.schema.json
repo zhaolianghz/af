@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "lookback_days": { "label": "平台突破天数", "type": "integer", "default": 10, "min": 3, "max": 60 },
+    "vol_multiplier": { "label": "最小量比", "type": "number", "default": 1.8, "min": 1.1, "max": 8.0, "step": 0.1 }
+  }
+}

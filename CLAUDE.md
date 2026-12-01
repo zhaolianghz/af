@@ -1,23 +1,14 @@
 # CLAUDE.md
 
-AF Selector 是独立的 macOS A 股研究工作台。入口位于 `desktop/`，构建、检查和测试可从根目录运行 `make build`、`make check` 和 `make test`。
-产品设计见 `docs/plans/2026-11-22-quant-workbench-prd.md`。
+AF Selector (v2.0) 是基于 **Tauri 2 + React 19 + TypeScript + Rust + 双 SQLite** 构建的 macOS AI 原生股票研究与交易工作台。
+前端入口位于 `src/`，Rust 核心引擎与 Tauri IPC 命令位于 `src-tauri/`；日常开发与验证可从根目录运行 `make dev`、`make check`、`make test` 与 `make build`。
 
-## Skill routing
+核心架构与规范文档：
+- 系统架构 v2.0：`docs/plans/2026-11-22-ai-native-trading-workbench-architecture.md`
+- 选股 Skill 体系规范 v1.0：`docs/plans/2026-11-25-stock-selection-skill-spec.md`
 
-When the user's request matches an available skill, invoke it via the Skill tool. When in doubt, invoke the skill.
-
-Key routing rules:
-- Product ideas/brainstorming → invoke /office-hours
-- Strategy/scope → invoke /plan-ceo-review
-- Architecture → invoke /plan-eng-review
-- Design system/plan review → invoke /design-consultation or /plan-design-review
-- Full review pipeline → invoke /autoplan
-- Bugs/errors → invoke /investigate
-- QA/testing site behavior → invoke /qa or /qa-only
-- Code review/diff check → invoke /review
-- Visual polish → invoke /design-review
-- Ship/deploy/PR → invoke /ship or /land-and-deploy
-- Save progress → invoke /context-save
-- Resume context → invoke /context-restore
-- Author a backlog-ready spec/issue → invoke /spec
+## 开发与测试命令
+- `make dev`（或 `npm run tauri dev`）：启动 Vite 研发服务器与原生 macOS Tauri 窗口
+- `make build`（或 `npm run tauri build`）：构建正式桌面应用包
+- `make test`：运行 Rust 引擎全量单测与前端 Vitest 状态测试
+- `make check`：校验 Rust 格式、Clippy 严格 lint 与 TypeScript + Vite 生产编译

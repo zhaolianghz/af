@@ -7,17 +7,14 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - run: make check
-      - run: make test
-      - run: make build
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci --prefix desktop/tests
-      - run: npx playwright install chromium
-        working-directory: desktop/tests
-      - name: Exercise desktop UI against the Rust binary
-        run: |
-          for suite in data_acceptance studio_acceptance market_source_ui skill_center; do
-            node "desktop/tests/${suite}.cjs" desktop/target/release/af-desktop
-          done
+          cache: npm
+      - run: rustup component add rustfmt clippy
+      - run: npm ci
+      - run: make check
+      - run: make test
+      - run: make build
+      - name: Cold start the packaged desktop client
+        run: python3 scripts/smoke_macos_bundle.py src-tauri/target/release/bundle/dmg/*.dmg

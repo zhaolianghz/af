@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "ma_window": {
+      "label": "短期乖离参考均线",
+      "type": "integer",
+      "default": 10,
+      "min": 5,
+      "max": 30
+    },
+    "max_bias_ratio": {
+      "label": "最高乖离警戒倍率",
+      "type": "number",
+      "default": 1.12,
+      "min": 1.03,
+      "max": 1.5,
+      "step": 0.01
+    },
+    "min_pct_chg": {
+      "label": "单日过热涨幅阈值 (%)",
+      "type": "number",
+      "default": 7.5,
+      "min": 3.0,
+      "max": 20.0,
+      "step": 0.5
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "min_5d_gain": { "label": "前期5日最小涨幅 (%)", "type": "number", "default": 8.0, "min": 3.0, "max": 50.0, "step": 1.0 }
+  }
+}

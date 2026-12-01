@@ -49,9 +49,9 @@ lerna-debug.log*
 # Runtime data
 .runtime/
 data/
-!desktop/src/lab/data/
+!src-tauri/src/lab/data/
 /storage/
-!desktop/src/storage/
+!src-tauri/src/storage/
 *.sqlite
 *.sqlite3
 *.db
@@ -60,9 +60,8 @@ data/
 /dist/
 /build/
 /tmp/
-
-# Private configuration retained from the retired Web edition
-backend/configs/config.yaml
+src-tauri/target/
+src-tauri/gen/
 
 __pycache__/
 *.pyc

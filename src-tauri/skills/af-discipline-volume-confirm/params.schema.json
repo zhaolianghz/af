@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "min_pct_chg": {
+      "label": "上涨触发排查门槛 (%)",
+      "type": "number",
+      "default": 3.0,
+      "min": 0.5,
+      "max": 10.0,
+      "step": 0.5
+    },
+    "vol_window": {
+      "label": "基准均量天数",
+      "type": "integer",
+      "default": 5,
+      "min": 3,
+      "max": 30
+    },
+    "min_vol_ratio": {
+      "label": "合格突破最低量比",
+      "type": "number",
+      "default": 1.5,
+      "min": 0.8,
+      "max": 5.0,
+      "step": 0.1
+    }
+  }
+}

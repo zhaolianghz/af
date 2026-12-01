@@ -1,0 +1,31 @@
+{
+  "dsl_version": "1.0",
+  "timeframe": "1d",
+  "universe_filters": {
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "exclude_limit_up_one_tick": true,
+    "min_listed_days": 40
+  },
+  "entry_rule": {
+    "all": [
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": { "indicator": "hhv", "field": "high", "window": { "param": "lookback_days" }, "exclude_current": true }
+      },
+      {
+        "op": "gte",
+        "left": { "indicator": "vol_ratio", "window": 5 },
+        "right": { "param": "vol_multiplier" }
+      }
+    ]
+  },
+  "rank_by": {
+    "direction": "desc",
+    "expr": { "indicator": "vol_ratio", "window": 5 }
+  },
+  "evidence_fields": {
+    "vol_ratio": { "indicator": "vol_ratio", "window": 5 }
+  }
+}

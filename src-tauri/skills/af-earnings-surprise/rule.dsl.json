@@ -1,0 +1,37 @@
+{
+  "dsl_version": "1.0",
+  "timeframe": "1d",
+  "universe_filters": {
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "exclude_limit_up_one_tick": true,
+    "min_listed_days": 60
+  },
+  "entry_rule": {
+    "all": [
+      {
+        "op": "gte",
+        "left": { "field": "pct_chg", "offset": 0 },
+        "right": { "param": "min_pct_chg" }
+      },
+      {
+        "op": "gte",
+        "left": { "indicator": "vol_ratio", "window": 5 },
+        "right": { "param": "vol_ratio_min" }
+      },
+      {
+        "op": "gt",
+        "left": { "field": "close", "offset": 0 },
+        "right": { "indicator": "sma", "field": "close", "window": 20 }
+      }
+    ]
+  },
+  "rank_by": {
+    "direction": "desc",
+    "expr": { "field": "pct_chg", "offset": 0 }
+  },
+  "evidence_fields": {
+    "pct_chg": { "field": "pct_chg", "offset": 0 },
+    "vol_ratio": { "indicator": "vol_ratio", "window": 5 }
+  }
+}

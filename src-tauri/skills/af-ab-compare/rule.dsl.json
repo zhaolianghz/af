@@ -1,0 +1,23 @@
+{
+  "dsl_version": "1.0",
+  "timeframe": "1d",
+  "universe_filters": {
+    "exclude_st": true,
+    "exclude_suspended": true,
+    "exclude_limit_up_one_tick": false,
+    "min_listed_days": 30
+  },
+  "entry_rule": {
+    "op": "gt",
+    "left": { "field": "close", "offset": 0 },
+    "right": { "indicator": "sma", "field": "close", "window": { "param": "compare_window" } }
+  },
+  "rank_by": {
+    "direction": "desc",
+    "expr": { "indicator": "ret_n", "window": 5 }
+  },
+  "evidence_fields": {
+    "ma_base": { "indicator": "sma", "field": "close", "window": { "param": "compare_window" } },
+    "ret_5d": { "indicator": "ret_n", "window": 5 }
+  }
+}

@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    background-color: #0b0e14;
+    color: #e2e8f0;
+    overflow: hidden;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.dockview-theme-abyss {
+  --dv-background-color: #0b0e14;
+  --dv-group-view-background-color: #111620;
+  --dv-tabs-and-actions-container-background-color: #0e131c;
+  --dv-activegroup-visiblepanel-tab-background-color: #161d2b;
+  --dv-activegroup-hiddenpanel-tab-background-color: #0e131c;
+  --dv-inactivegroup-visiblepanel-tab-background-color: #131926;
+  --dv-inactivegroup-hiddenpanel-tab-background-color: #0e131c;
+  --dv-tab-divider-color: #1e293b;
+  --dv-separator-border: #1e293b;
+  --dv-activegroup-visiblepanel-tab-color: #f8fafc;
+  --dv-activegroup-hiddenpanel-tab-color: #94a3b8;
+  --dv-inactivegroup-visiblepanel-tab-color: #cbd5e1;
+  --dv-inactivegroup-hiddenpanel-tab-color: #64748b;
+  --dv-paneview-header-border-color: #1e293b;
+  --dv-sash-color: transparent;
+  --dv-active-sash-color: #f59e0b;
+}

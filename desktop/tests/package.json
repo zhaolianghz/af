@@ -1,7 +1,0 @@
-{
-  "name": "af-desktop-ui-tests",
-  "private": true,
-  "devDependencies": {
-    "@playwright/test": "1.58.2"
-  }
-}

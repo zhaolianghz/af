@@ -1,0 +1,6 @@
+{
+  "schema_version": "1.0",
+  "params": {
+    "ma_window": { "label": "强弱统计均线", "type": "integer", "default": 10, "min": 5, "max": 60 }
+  }
+}
