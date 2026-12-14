@@ -76,11 +76,6 @@ make test
 
 ## 开源协议
 
-项目从首次提交起就声明采用 **`Apache-2.0 OR AGPL-3.0-or-later`**。使用者可以任选其一。仓库中的 `LICENSE-AGPL-3.0` 对应第二种选择，两种授权覆盖同一份项目代码。这包括桌面界面、Rust 后端、Harness 和仓库内的策略实现。 [项目授权声明](./LICENSE) · [最初的许可证说明](https://github.com/zhaolianghz/af/blob/e2b9041f085112f5913beedc008dc33c8094d25a/README.md#13-license)
+本项目采用 MIT 许可证，覆盖桌面界面、Rust 后端、Harness 和仓库内的策略实现。分发软件的副本或实质性部分时，须保留版权声明和许可声明。 [MIT 许可证全文](./LICENSE)
 
-| 按标准条款选择 | 对二次开发意味着什么 |
-| --- | --- |
-| Apache-2.0 | 允许商用和闭源分发修改版。再分发时应随附许可证，保留适用的版权和署名通知，并标明改动过的文件。 [Apache 官方条款](https://www.apache.org/licenses/LICENSE-2.0) · [项目 NOTICE](./NOTICE) |
-| AGPL-3.0-or-later | 仅在自己电脑上修改并使用，可以保留修改。分发二进制时须按协议向接收者提供对应源码或有效的获取途径。修改后通过网络让用户交互时，第 13 条要求向这些用户显著提供免费获取该版本对应源码的方式。 [仓库所附 AGPL 正文](./LICENSE-AGPL-3.0) · [GNU 官方条款](https://www.gnu.org/licenses/agpl-3.0.html) |
-
-第三方行情数据、在线模型服务以及各项依赖分别适用其提供方的授权。
+第三方行情数据、在线模型服务以及各项依赖分别适用其提供方的授权。 [版权和第三方署名](./NOTICE)

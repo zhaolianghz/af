@@ -20,8 +20,7 @@ Run:
     python3 scripts/add-spdx-headers.py          # actually writes
     python3 scripts/add-spdx-headers.py --check # dry-run, exit 1 if changes needed
 
-The dual-license SPDX expression (Apache-2.0 OR AGPL-3.0-or-later) is
-hard-coded; if the project ever switches license, edit SPDX_LINE below.
+The SPDX identifier matches the project license in LICENSE.
 """
 
 from __future__ import annotations
@@ -30,9 +29,8 @@ import argparse
 import sys
 from pathlib import Path
 
-# Match the SPDX expression used in LICENSE / LICENSE-AGPL-3.0. The
-# comment style prefix is added per-file based on extension.
-SPDX_LINE = "SPDX-License-Identifier: Apache-2.0 OR AGPL-3.0-or-later"
+# The comment style prefix is added per-file based on extension.
+SPDX_LINE = "SPDX-License-Identifier: MIT"
 
 # (extension, comment_prefix, max_leading_lines_to_scan_for_existing)
 COMMENT_STYLES: dict[str, tuple[str, int]] = {
@@ -82,7 +80,6 @@ SKIP_DIRS = {
 # Files we never touch (root-level meta files; not source code).
 SKIP_FILES = {
     "LICENSE",
-    "LICENSE-AGPL-3.0",
     "CHANGELOG.md",
     "README.md",
     "TODOS.md",
