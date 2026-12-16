@@ -74,7 +74,7 @@ fn count(value: &Value) -> Result<usize> {
         .context("A 股行情目录总数无效")
 }
 
-pub(super) fn symbol(code: &str, exchange: &str) -> Result<String> {
+pub(crate) fn symbol(code: &str, exchange: &str) -> Result<String> {
     let listed = match exchange {
         "SH" => code.starts_with("60") || code.starts_with("68"),
         "SZ" => code.starts_with("00") || code.starts_with("30"),

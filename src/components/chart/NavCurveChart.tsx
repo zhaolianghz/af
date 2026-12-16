@@ -12,6 +12,8 @@ interface NavCurveChartProps {
   secondaryLabel?: string;
   secondarySeries?: NavPoint[];
   height?: number;
+  percentage?: boolean;
+  onPoint?: (index: number | null) => void;
 }
 
 export function NavCurveChart({
@@ -20,6 +22,8 @@ export function NavCurveChart({
   secondaryLabel,
   secondarySeries,
   height = 220,
+  percentage = false,
+  onPoint,
 }: NavCurveChartProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -41,19 +45,30 @@ export function NavCurveChart({
         horzLines: { color: "#182030" },
       },
       rightPriceScale: { borderColor: "#1e293b" },
-      timeScale: { borderColor: "#1e293b" },
+      timeScale: { borderColor: "#1e293b", minBarSpacing: percentage ? 0.05 : 0.5 },
+      ...(percentage && { localization: { priceFormatter: (value: number) => `${value.toFixed(2)}%` } }),
     });
     const s1 = chart.addSeries(LineSeries, {
       color: "#f59e0b",
       lineWidth: 2,
-      title: primaryLabel,
+      title: percentage ? "" : primaryLabel,
+      lastValueVisible: !percentage,
+      priceLineVisible: !percentage,
     });
     const s2 = chart.addSeries(LineSeries, {
       color: "#38bdf8",
       lineWidth: 2,
-      title: secondaryLabel ?? "",
+      title: percentage ? "" : secondaryLabel ?? "",
+      lastValueVisible: !percentage,
+      priceLineVisible: !percentage,
     });
     chartRef.current = chart;
+    if (percentage) {
+      s1.createPriceLine({ price: 0, color: "#64748b", lineWidth: 1, axisLabelVisible: false });
+    }
+    if (onPoint) {
+      chart.subscribeCrosshairMove(({ logical }) => onPoint(logical ?? null));
+    }
     s1Ref.current = s1;
     s2Ref.current = s2;
 
@@ -61,6 +76,7 @@ export function NavCurveChart({
       for (const e of entries) {
         if (e.contentRect.width > 0) {
           chart.applyOptions({ width: Math.floor(e.contentRect.width) });
+          if (percentage) chart.timeScale().fitContent();
         }
       }
     });
@@ -69,7 +85,7 @@ export function NavCurveChart({
       ro.disconnect();
       chart.remove();
     };
-  }, [height, primaryLabel, secondaryLabel]);
+  }, [height, primaryLabel, secondaryLabel, percentage, onPoint]);
 
   useEffect(() => {
     s1Ref.current?.setData(
@@ -83,7 +99,7 @@ export function NavCurveChart({
       s2Ref.current?.setData([]);
     }
     chartRef.current?.timeScale().fitContent();
-  }, [primarySeries, secondarySeries]);
+  }, [primarySeries, secondarySeries, height, primaryLabel, secondaryLabel, percentage, onPoint]);
 
   return (
     <div

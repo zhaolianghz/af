@@ -15,6 +15,7 @@ use std::{
 mod hithink_mcp;
 mod public_history;
 mod public_quotes;
+pub(crate) use public_quotes::symbol as stock_symbol;
 mod tdx_mcp;
 
 const BASE: &str = "https://fuyao.aicubes.cn";

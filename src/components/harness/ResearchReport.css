@@ -1,0 +1,50 @@
+.report-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-table :is(th, td) {
+  text-align: right;
+  padding: 10px 9px;
+  border-bottom: 1px solid #202b3c;
+}
+
+.report-table th {
+  color: #aab8ce;
+  background: #182131;
+  font-weight: 500;
+}
+
+.report-table :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  text-align: left;
+  font-weight: 600;
+}
+
+.report-table td:first-child {
+  background: #111620;
+}
+
+.report-table tbody tr:hover td {
+  background: #1c2635;
+}
+
+.report-form label {
+  display: grid;
+  gap: 6px;
+  color: #b2bed0;
+}
+
+.report-form :is(input, select) {
+  height: 32px;
+  padding: 0 8px;
+  background: #0b0e14;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  color: #f1f5f9;
+  outline-color: #f59e0b;
+}

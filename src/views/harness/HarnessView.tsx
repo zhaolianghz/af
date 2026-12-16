@@ -22,6 +22,7 @@ import { useTradeStore } from "../../stores/tradeStore";
 import { ContextComposer } from "../../components/harness/ContextComposer";
 import { HarnessAnswer } from "../../components/harness/HarnessAnswer";
 import { LiveArtifactPane } from "../../components/harness/LiveArtifactPane";
+import { ReportForm, ResearchReport } from "../../components/harness/ResearchReport";
 
 const PHASE_BADGE_MAP: Record<string, string> = {
   intent: "意图识别",
@@ -93,7 +94,7 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
     runHarnessPrompt,
     setSelectedArtifact,
   } = useHarnessStore();
-  const { selectSymbol } = useMarketStore();
+  const { selectSymbol, activeSymbol } = useMarketStore();
   const { watchlistItems } = useTradeStore();
 
   const [selectedSkillId, setSelectedSkillId] = useState("");
@@ -105,6 +106,8 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
   const [expandedStepEvidence, setExpandedStepEvidence] = useState<Record<string, boolean>>({});
   const [showLiveTraces, setShowLiveTraces] = useState(false);
   const [artifactOpen, setArtifactOpen] = useState(false);
+  const [reportFormOpen, setReportFormOpen] = useState(false);
+  const showingReport = artifactOpen && selectedArtifact?.kind === "research_report";
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -130,6 +133,7 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
   }, [threads.length, loadThreads]);
 
   async function handleRun(prompt: string, overrideSkillId?: string, forceWholeMarket?: boolean) {
+    if (runningHarness) return;
     setErrorMsg("");
     setShowLiveTraces(false);
     const corePool = useCorePoolOnly
@@ -142,9 +146,22 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
         poolSymbols: corePool,
         wholeMarket: forceWholeMarket ?? wholeMarket,
       });
+      const state = useHarnessStore.getState();
+      if (state.activeThreadId === activeThreadId) {
+        setReportFormOpen(false);
+        if (state.steps.at(-1)?.artifact_kind === "research_report") {
+          setArtifactOpen(true);
+        } else if (showingReport) {
+          setArtifactOpen(false);
+        }
+      }
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
     }
+  }
+
+  function runReport(prompt: string) {
+    void handleRun(prompt, "", false);
   }
 
   async function createNewThread() {
@@ -227,13 +244,21 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
       </aside>
 
       {/* Center: Agent timeline & context composer */}
-      <section className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5">
+      <section className={showingReport ? "hidden" : "flex min-h-0 min-w-0 flex-1 flex-col gap-2.5"}>
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#111620] px-3 py-2">
           <div className="flex items-center gap-2">
             <Bot className="h-4 w-4 text-amber-400" />
             <span className="font-semibold text-slate-100">选股 Harness · 统一研究工作台</span>
           </div>
           <div className="flex flex-wrap gap-1.5 text-[11px]">
+            <button
+              type="button"
+              disabled={runningHarness}
+              onClick={() => setReportFormOpen((v) => !v)}
+              className="rounded border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-amber-300 hover:bg-amber-400/20"
+            >
+              个股研究报告
+            </button>
             <button
               type="button"
               disabled={runningHarness}
@@ -273,6 +298,15 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
             </button>
           </div>
         </div>
+
+        {reportFormOpen && (
+          <ReportForm
+            initial={{ symbol: activeSymbol, financial: true, dca: true, periods: 4, years: 3, monthly: false, amount: 1000 }}
+            busy={runningHarness}
+            onRun={runReport}
+            onClose={() => setReportFormOpen(false)}
+          />
+        )}
 
         {/* Conversation steps */}
         <div className="flex-1 space-y-2.5 overflow-y-auto rounded-xl border border-slate-800 bg-[#0d121b] p-3">
@@ -349,7 +383,7 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
                           }}
                           className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/20"
                         >
-                          在右侧打开：{art.title}
+                          {art.kind === "research_report" ? "查看报告" : "在右侧打开"} · {art.title}
                         </button>
                       ))}
                       {step.evidence_ids.length > 0 && (
@@ -461,7 +495,18 @@ export function HarnessView({ onNavigate }: HarnessViewProps) {
       </section>
 
       {/* Right: Live Artifact Canvas (collapsed by default) */}
-      {artifactOpen ? (
+      {showingReport ? (
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {errorMsg && <p role="alert" className="p-2 text-red-300">{errorMsg}</p>}
+          <ResearchReport
+            key={String(selectedArtifact.payload.generated_at)}
+            artifact={selectedArtifact}
+            busy={runningHarness}
+            onRun={runReport}
+            onClose={() => setArtifactOpen(false)}
+          />
+        </div>
+      ) : artifactOpen ? (
         <section className="flex min-h-0 w-full shrink-0 flex-col lg:w-[390px] xl:w-[440px]">
           <LiveArtifactPane
             artifact={selectedArtifact}

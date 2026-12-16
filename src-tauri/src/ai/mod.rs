@@ -3,6 +3,7 @@
 //! and Lightweight EventRouter for single-hop alert attribution.
 pub mod gateway;
 pub mod jev;
+mod report;
 pub mod router;
 pub mod runtime;
 pub mod tools;

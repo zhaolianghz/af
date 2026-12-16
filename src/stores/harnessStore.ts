@@ -175,7 +175,7 @@ export const useHarnessStore = create<HarnessState>((set, get) => ({
       const recordedPhases =
         reply.phases && reply.phases.length > 0 ? reply.phases : get().livePhases;
       set((s) => ({
-        selectedArtifact: reply.artifacts[0] ?? s.selectedArtifact,
+        selectedArtifact: s.activeThreadId === threadId ? reply.artifacts[0] ?? s.selectedArtifact : s.selectedArtifact,
         runningHarness: false,
         stepPhases: reply.step_id
           ? { ...s.stepPhases, [reply.step_id]: recordedPhases }

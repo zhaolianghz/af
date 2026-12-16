@@ -242,7 +242,9 @@ impl<'a> AgentRuntime<'a> {
             req.limitation = Some("这个问题提到了具体证券。当前资金流工具覆盖沪深大盘和行业排行；个股需要按证券代码查询逐日资金流。可查东方财富个股资金流：https://data.eastmoney.com/zjlx/detail.html".into());
         }
 
-        if flow_request.is_none()
+        let is_report = super::report::matches(prompt);
+        if !is_report
+            && flow_request.is_none()
             && leader_request.is_none()
             && !explain_label
             && self.gateway.is_jev_ready()
@@ -317,7 +319,9 @@ impl<'a> AgentRuntime<'a> {
             || prompt.contains("首阴")
             || prompt.contains("反包");
 
-        let intent_label = if leader_request.is_some() {
+        let intent_label = if is_report {
+            "按研究问题组合财务数据和定投回测".to_string()
+        } else if leader_request.is_some() {
             "识别为行业个股排名，核对成分与同日行情".to_string()
         } else if explain_label {
             "解释行业领涨标签口径".to_string()
@@ -351,7 +355,53 @@ impl<'a> AgentRuntime<'a> {
         );
 
         // Path 1: Follow-up selection on inherited candidates from previous turns ("在这些涨停股里推荐一只明早买入")
-        if explain_label {
+        if is_report {
+            emit_phase(
+                "ph_report",
+                "tool_start",
+                "生成个股研究报告",
+                "核对证券、报告期与回测参数，读取公开数据",
+                "running",
+            );
+            match super::report::generate(
+                self.mkt_conn,
+                self.data_dir,
+                prompt,
+                &mut self.gateway,
+                self.wb_conn,
+            ) {
+                Ok(report) => {
+                    if let Some(model) = report.model {
+                        model_used = model;
+                    }
+                    llm_narrative = report.summary;
+                    for trace in report.traces {
+                        if let Some(cb) = on_trace {
+                            cb(&trace);
+                        }
+                        traces.push(trace);
+                    }
+                    emit_phase(
+                        "ph_report",
+                        "tool_done",
+                        "报告已生成",
+                        &report.artifact.title,
+                        "done",
+                    );
+                    artifacts.push(report.artifact);
+                }
+                Err(e) => {
+                    llm_narrative = e.to_string();
+                    emit_phase(
+                        "ph_report",
+                        "tool_done",
+                        "请核对研究条件",
+                        &llm_narrative,
+                        "done",
+                    );
+                }
+            }
+        } else if explain_label {
             llm_narrative = leaders::LABEL_EXPLANATION.into();
             next_industry = previous_industry;
         } else if let Some(req) = leader_request {
